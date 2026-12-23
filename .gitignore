@@ -1,0 +1,26 @@
+# Prywatne: klucz podpisujący aktualizacje i zrzuty pamięci z kluczami parowania
+keys/
+*.pem
+*.key
+.env*
+backups/
+
+# Prywatne: adresy Bluetooth telefonu i radia
+device-config.json
+*-test.json
+
+# Pobierane lub generowane lokalnie
+.venv/
+toolchain/
+hardware/
+downloads/
+build/
+__pycache__/
+*.pyc
+*.log
+*.c6up
+
+# Ustawienia tylko dla jednego komputera
+arduino-cli.yaml
+tools_edit.py
+.claude/settings.local.json

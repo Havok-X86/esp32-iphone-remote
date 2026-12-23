@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {"name": "emulator", "runtimeExecutable": ".venv/bin/python", "runtimeArgs": ["emulator.py","--claude-code"], "port": 8765}
+  ]
+}

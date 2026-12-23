@@ -1,0 +1,988 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Emulator połączeń: keypad</title>
+<style>
+:root{
+  --bg:#dfe5e3;--panel:#f7f9f8;--canvas:#eef2f0;--dot:#c3cdc9;--ink:#16211e;--muted:#56655f;--line:#c5cfcb;
+  --accent:#1f55c9;--accent-ink:#fff;--ok:#187a43;--warn:#9a5b00;--bad:#bb2b1a;
+  --gnd:#26302d;--v3:#cf2f22;--part:#fff;--part-line:#8b9994;--key:#2b3532;--key-ink:#f2f5f4;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0f1513;--panel:#18201e;--canvas:#121917;--dot:#2b3633;--ink:#e6edea;--muted:#9aaaa4;--line:#2e3a36;
+  --accent:#7aa2ff;--accent-ink:#0c1630;--ok:#4fc487;--warn:#e5a347;--bad:#ff7a68;
+  --gnd:#a9b6b1;--v3:#ff6a5c;--part:#212b28;--part-line:#5d6c66;--key:#36423e;--key-ink:#f2f5f4;
+  color-scheme:dark;
+}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:14px/1.45 "IBM Plex Sans","Segoe UI",Ubuntu,system-ui,sans-serif;background:var(--bg);color:var(--ink);
+  display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) 320px;grid-template-areas:"bar bar" "stage side";gap:1px}
+header{grid-area:bar;background:var(--panel);display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;padding:8px 14px}
+h1{font-size:15px;margin:0 8px 0 0;font-weight:650}
+h2{font-size:13px;margin:0 0 8px;font-weight:650}
+.group{display:flex;gap:4px}
+button{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:6px;padding:5px 10px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+button:disabled{opacity:.45;cursor:default;border-color:var(--line)}
+#stage{grid-area:stage;position:relative;background:var(--canvas);overflow:hidden}
+#net{width:100%;height:100%;display:block}
+#svg{width:100%;height:100%;display:block;touch-action:none;user-select:none;-webkit-user-select:none}
+#hint{position:absolute;left:12px;bottom:10px;max-width:calc(100% - 24px);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 10px;color:var(--muted);pointer-events:none}
+#hint.bad{color:var(--bad);border-color:var(--bad)}
+aside{grid-area:side;background:var(--panel);overflow:auto;padding:14px}
+aside section+section{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:6px 0}
+.muted{color:var(--muted)}
+.num{font-variant-numeric:tabular-nums}
+#vol{height:8px;border-radius:4px;background:var(--line);overflow:hidden}
+#vol i{display:block;height:100%;width:0;background:var(--accent)}
+.checks{list-style:none;margin:0;padding:0}
+.live #simOnly,.live .edit,.net .edit,.net #checksBox,.net #svg{display:none}body:not(.net) #net{display:none}
+.live .cap,.live .knob,.live .part,.live .pinhit{cursor:default}
+.checks li{display:grid;grid-template-columns:58px 1fr;gap:8px;padding:4px 0}
+.st{font-weight:650}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:8px 0}
+dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
+#addMenu{position:relative}
+#addMenu summary{list-style:none;border:1px solid var(--line);border-radius:6px;padding:5px 10px;cursor:pointer}
+#addMenu summary::-webkit-details-marker{display:none}
+#addMenu summary:hover{border-color:var(--accent)}
+#parts{position:absolute;z-index:2;top:calc(100% + 4px);left:0;width:190px;display:grid;gap:4px;padding:8px;background:var(--panel);border:1px solid var(--line);border-radius:8px}
+#parts button{text-align:left}
+#log{list-style:none;margin:0;padding:0}
+#log li{display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px;padding:3px 0}
+#log time{color:var(--muted)}
+@media (max-width:860px){
+  html,body{height:auto}
+  body{grid-template:auto 66vh auto/minmax(0,1fr);grid-template-areas:"bar" "stage" "side"}
+}
+/* warstwa urządzeń */
+.dev rect.card{fill:var(--panel);stroke:var(--part-line);stroke-width:1.5}
+.dev,.lane{cursor:pointer}.dev:focus,.lane:focus{outline:none}
+.dev.sel rect.card,.dev:focus-visible rect.card{stroke:var(--accent);stroke-width:3}
+.dev .ico{fill:none;stroke:var(--ink);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
+.dev.off .ico{opacity:.35}
+.lane.concept.on path.l{stroke-dasharray:12 6}
+.dev.dummy rect.card{stroke-dasharray:7 5}
+.acts{display:flex;flex-wrap:wrap;gap:6px}
+.dname{font-size:16px;font-weight:650;fill:var(--ink);text-anchor:middle}
+.dsub{font-size:12.5px;fill:var(--muted);text-anchor:middle}
+.lane path.l{fill:none;stroke:var(--part-line);stroke-width:2.5;stroke-dasharray:4 7}
+.lane.on path.l{stroke:var(--accent);stroke-dasharray:none}
+.lane.mid path.l{stroke:var(--warn);stroke-dasharray:9 6}
+.lane.sel path.l,.lane:focus-visible path.l{stroke-width:5}
+.lane path.a{fill:var(--part-line)}.lane.on path.a{fill:var(--accent)}.lane.mid path.a{fill:var(--warn)}
+.lane text{font-size:13px;fill:var(--ink)}.lane text.s{font-size:12px;fill:var(--muted)}
+.pkt{pointer-events:none}.pkt circle{fill:var(--accent);stroke:var(--canvas);stroke-width:2}
+/* okablowanie modułu */
+#modw{display:none;position:absolute;inset:0;width:100%;height:100%}
+body.modw #modw{display:block}body.modw #net{display:none}
+#modw [data-mod]{cursor:pointer}#modw [data-mod]:focus{outline:none}
+#modw .w{fill:none;stroke-width:4;stroke-linejoin:round;stroke-linecap:round}
+#modw .sel .w,#modw .w.hot,#modw g:focus-visible>.w{stroke-width:7}#modw .w.hot{stroke:var(--accent)}
+#modw .sel>.body,#modw .sel>.pcb,#modw g:focus-visible>.body,#modw g:focus-visible>.pcb{stroke:var(--accent);stroke-width:3}
+#modw .lbl{font-size:15px}#modw .nc{opacity:.45}
+/* canvas */
+.body{fill:var(--part);stroke:var(--part-line);stroke-width:1.5}
+.part{cursor:grab}.part.sel>.g>.body,.part.sel>.g>.pcb{stroke:var(--accent);stroke-width:3}
+.pcb{fill:#1c2623;stroke:#0c1210;stroke-width:1.5}
+.shield{fill:#aab4b0;stroke:#7d8884}
+.lbl{font-size:13px;fill:var(--ink);text-anchor:middle}
+.sub{font-size:11.5px;fill:var(--muted);text-anchor:middle}
+.pinlbl{font-size:12px;fill:#e8efec}
+.cap{fill:var(--key);cursor:pointer}.cap-t{fill:var(--key-ink);font-size:26px;font-weight:650;text-anchor:middle;pointer-events:none}
+.down .cap{fill:var(--accent)}
+.lead{stroke:var(--part-line);stroke-width:3;fill:none}
+.wire{fill:none;stroke-width:4;stroke-linejoin:round;stroke-linecap:round;pointer-events:none}
+.wire.sel{stroke-width:7}
+.hit{fill:none;stroke:transparent;stroke-width:14;cursor:pointer;pointer-events:stroke}
+.pin{fill:#d9a83a;stroke:#6e5210;stroke-width:1.5;pointer-events:none}
+.pinhit{fill:transparent;cursor:crosshair}
+.pinhit:hover+.pin,.pin.from{fill:var(--accent);stroke:var(--accent)}
+.ghost{fill:none;stroke:var(--accent);stroke-width:3;stroke-dasharray:7 6;pointer-events:none}
+.knob{fill:var(--key);cursor:grab}
+#wave circle{fill:none;stroke:var(--accent);stroke-width:2.5}
+</style>
+</head>
+<body>
+<header>
+  <h1>Emulator połączeń</h1>
+  <div class="group">
+    <button id="bWires" aria-pressed="true">Okablowanie</button>
+    <button id="bMod" aria-pressed="false">Okablowanie modułu</button>
+    <button id="bNet" aria-pressed="false">Urządzenia</button>
+  </div>
+  <div class="group edit">
+    <details id="addMenu"><summary>Dodaj część</summary><div id="parts"></div></details>
+    <button id="bUndo">Cofnij</button>
+    <button id="bDel">Usuń zaznaczone</button>
+    <button id="bRot">Obróć</button>
+  </div>
+  <div class="group edit">
+    <button id="bClear">Rozłącz przewody</button>
+    <button id="bRef">Układ wzorcowy</button>
+  </div>
+  <button id="bFit">Pokaż całość</button>
+  <div class="group">
+    <button id="bLive" aria-pressed="false">Prawdziwy keypad</button>
+  </div>
+  <div class="group" id="simOnly">
+    <button id="bPower" aria-pressed="false">Zasilanie USB</button>
+    <button id="bPhone" aria-pressed="false">iPhone w pobliżu</button>
+  </div>
+</header>
+<main id="stage"><svg id="svg" aria-label="Obszar roboczy z częściami keypada"></svg><svg id="net" role="group" aria-label="Relacje między urządzeniami"></svg><svg id="modw" role="group" viewBox="0 0 900 650" aria-label="Okablowanie modułu radia przy KEY1 = 3,3 V"></svg><div id="hint" role="status"></div></main>
+<aside>
+  <section>
+    <h2>Stan keypada</h2>
+    <div id="mode"></div>
+    <div class="row"><span>iPhone</span><span id="phone"></span></div>
+    <div class="row"><span>Utwór</span><span id="track"></span></div>
+    <div class="row"><span>Głośność iPhone'a</span><span id="volT" class="num"></span></div>
+    <div id="vol"><i></i></div>
+    <div class="row"><span>Gałka steruje</span><span id="kto"></span></div>
+    <div class="row"><span>Głośność radia (atrapa)</span><span id="rvol" class="num"></span></div>
+    <button id="bPair" style="margin-top:10px" hidden>Sparuj iPhone'a</button>
+  </section>
+  <section id="checksBox"><h2 id="checksT">Sprawdzenie połączeń</h2><ul class="checks" id="checks"></ul></section>
+  <section id="insp"></section>
+  <section><h2 class="row" style="margin-top:0"><span>Zdarzenia</span><button id="bLog">Wyczyść</button></h2><ul id="log"></ul></section>
+</aside>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), svg=$('svg'), NS='http://www.w3.org/2000/svg';
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ---------- Katalog części. Kolejne urządzenia dodaje się tutaj. ---------- */
+const two=(w,h,a,b)=>[{id:a,x:w/2,y:0,dx:0,dy:-1},{id:b,x:w/2,y:h,dx:0,dy:1}];
+const side=(ids,x,dx)=>ids.map((id,i)=>({id,x,y:50+i*36,dx,dy:0}));
+const RAIL=15;
+const TYPES={
+  xiao:{name:'XIAO ESP32-C6',w:190,h:300,fixed:true,info:'Płytka keypada. Steruje lampkami i czyta przyciski oraz gałkę.',
+    pins:[...side(['D0','D1','D2','D3','D4','D5','D6'],0,-1),...side(['5V','GND','3V3','D10','D9','D8','D7'],190,1)]},
+  key:{name:'Przycisk',w:96,h:110,info:'Zwiera swoje dwa styki, gdy jest wciśnięty.',pins:two(96,110,'A','B')},
+  pot:{name:'Gałka B100K',w:130,h:150,info:'Potencjometr 100 kΩ. W keypadzie obrót w prawo ścisza.',
+    pins:['L','S','P'].map((id,i)=>({id,x:25+i*40,y:150,dx:0,dy:1}))},
+  led:{name:'Lampka LED',w:44,h:70,info:'Biała dioda 5 mm. Prąd płynie od (+) do (−).',pins:two(44,70,'+','−')},
+  r33:{name:'Rezystor 33 Ω',w:30,h:74,ohm:33,info:'Ogranicza prąd lampki.',pins:two(30,74,'1','2')},
+  r1k:{name:'Rezystor 1 kΩ',w:30,h:74,ohm:1000,info:'Część filtra gałki.',pins:two(30,74,'1','2')},
+  cap:{name:'Kondensator 100 nF',w:30,h:74,info:'Wygładza odczyt gałki. Dla prądu stałego jest przerwą.',pins:two(30,74,'1','2')},
+  rail:{name:'Wspólna masa',w:900,h:30,info:'Listwa: wszystkie punkty są ze sobą połączone.',
+    pins:Array.from({length:RAIL},(_,i)=>({id:'M'+(i+1),x:30+i*60,y:0,dx:0,dy:-1}))}
+};
+const PALETTE=['key','led','r33','r1k','cap','pot'];
+
+function reference(){
+  const p=[['mcu','xiao',600,50],['pot','pot',90,20],['rf','r1k',300,90,90],['cf','cap',480,-20],['gnd','rail',120,760]];
+  const w=[];const add=(a,b,...via)=>w.push({a,b,via});
+  [['1',150,'D4','D3'],['2',420,'D5','D2'],['3',790,'D8','D1']].forEach(([n,x])=>
+    p.push(['r'+n,'r33',x,430],['led'+n,'led',x-7,550],['key'+n,'key',x+80,560]));
+  add('mcu.3V3','pot.P',[880,172],[880,-60],[250,-60],[250,195],[195,195]);
+  add('pot.L','gnd.M1',[115,725],[150,725]); add('pot.S','rf.2',[155,212],[225,212],[225,127]);
+  add('rf.1','mcu.D0',[420,127],[420,100]); add('cf.2','mcu.D0',[495,100]);
+  add('cf.1','mcu.GND',[495,-38],[850,-38],[850,136]); add('mcu.GND','gnd.M15');
+  add('mcu.D4','r1.1');add('mcu.D5','r2.1');add('mcu.D8','r3.1');
+  add('mcu.D3','key1.A');add('mcu.D2','key2.A');add('mcu.D1','key3.A',[575,136],[575,385],[918,385]);
+  [['1','M2','M3'],['2','M6','M7'],['3','M12','M14']].forEach(([n,l,k])=>{add('r'+n+'.2','led'+n+'.+');add('led'+n+'.−','gnd.'+l);add('key'+n+'.B','gnd.'+k);});
+  return {parts:p.map(([id,type,x,y,rot=0])=>({id,type,x,y,rot,label:id.startsWith('key')||id.startsWith('led')?id.at(-1):''})),wires:w,knob:.5};
+}
+
+/* ---------- Tryb „Prawdziwy keypad”: dane z emulator.py ---------- */
+const live={on:false,usb:'off',at:-1e9,mode:'',data:null,fw:'',media:null,sync:false,frames:0,rate:0,lamps:[0,0,0],seen:[0,0,0],stash:null,es:null};
+const liveOk=()=>live.usb==='connected'&&(live.mode==='update'||performance.now()-live.at<2000);
+const powered=()=>live.on?liveOk():fw.on;
+
+/* ---------- Stan ---------- */
+const KEY='keypad-emulator-1';
+let doc=load()||reference(), undo=[], sel=null, from=null, ghost=null, drag=null;
+const down=new Set();
+function valid(d){
+  if(!d||!Array.isArray(d.parts)||!Array.isArray(d.wires)||typeof d.knob!=='number')return false;
+  const ids=new Set();
+  for(const p of d.parts){if(!TYPES[p.type]||![p.x,p.y,p.rot].every(Number.isFinite))return false;TYPES[p.type].pins.forEach(q=>ids.add(p.id+'.'+q.id));}
+  return d.parts.filter(p=>p.type==='xiao').length===1&&d.wires.every(w=>ids.has(w.a)&&ids.has(w.b)&&Array.isArray(w.via));
+}
+function load(){try{const d=JSON.parse(localStorage.getItem(KEY));return valid(d)?d:null;}catch{return null;}}
+function save(){if(live.on)return;try{localStorage.setItem(KEY,JSON.stringify(doc));}catch{}}
+function mark(){undo.push(JSON.stringify(doc));if(undo.length>60)undo.shift();}
+const part=id=>doc.parts.find(p=>p.id===id);
+const mcu=()=>doc.parts.find(p=>p.type==='xiao');
+const pname=p=>TYPES[p.type].name+(p.label?' '+p.label:'');
+function pinPos(ref){
+  const i=ref.indexOf('.'),p=part(ref.slice(0,i)),t=TYPES[p.type],q=t.pins.find(k=>k.id===ref.slice(i+1));
+  const a=p.rot*Math.PI/180,c=Math.round(Math.cos(a)),s=Math.round(Math.sin(a)),x=q.x-t.w/2,y=q.y-t.h/2;
+  return {x:p.x+t.w/2+x*c-y*s,y:p.y+t.h/2+x*s+y*c,dx:q.dx*c-q.dy*s,dy:q.dx*s+q.dy*c,p,q};
+}
+
+/* ---------- Obwód: analiza węzłowa prądu stałego ---------- */
+let nets={};
+function buildNets(){
+  const up={},find=a=>{while(up[a]!==a)a=up[a]=up[up[a]];return a;},join=(a,b)=>{up[find(a)]=find(b);};
+  for(const p of doc.parts)for(const q of TYPES[p.type].pins)up[p.id+'.'+q.id]=p.id+'.'+q.id;
+  for(const p of doc.parts)if(p.type==='rail')for(const q of TYPES.rail.pins)join(p.id+'.'+q.id,p.id+'.M1');
+  for(const w of doc.wires)join(w.a,w.b);
+  nets={};for(const k in up)nets[k]=find(k);
+}
+// opt: closed = Set przycisków, high = Set wyjść w stanie wysokim, knob 0..1, power
+function solve({closed,high,knob,power}){
+  const m=mcu().id,gnd=nets[m+'.GND'],idx={};let n=0;
+  for(const k in nets)if(nets[k]!==gnd&&!(nets[k] in idx))idx[nets[k]]=n++;
+  const at=ref=>nets[ref]===gnd?-1:idx[nets[ref]];
+  const G=Array.from({length:n},(_,i)=>{const r=new Float64Array(n);r[i]=1e-10;return r;}),I=new Float64Array(n);
+  const res=(a,b,ohm)=>{const g=1/ohm;if(a===b)return;if(a>=0)G[a][a]+=g;if(b>=0)G[b][b]+=g;if(a>=0&&b>=0){G[a][b]-=g;G[b][a]-=g;}};
+  const src=(a,v,ohm)=>{if(a>=0){G[a][a]+=1/ohm;I[a]+=v/ohm;}};
+  const rails=[['3V3',3.3],['5V',5]],outs=['D4','D5','D8'],leds=[];
+  if(power){
+    for(const [q,v] of rails)src(at(m+'.'+q),v,.2);
+    for(const q of ['D1','D2','D3'])src(at(m+'.'+q),3.3,45000);
+    for(const q of outs)src(at(m+'.'+q),high.has(q)?3.3:0,25);
+  }
+  for(const p of doc.parts){
+    const P=q=>at(p.id+'.'+q);
+    if(p.type==='key'&&closed.has(p.id))res(P('A'),P('B'),.1);
+    if(TYPES[p.type].ohm)res(P('1'),P('2'),TYPES[p.type].ohm);
+    if(p.type==='pot'){res(P('L'),P('S'),knob*1e5+20);res(P('S'),P('P'),(1-knob)*1e5+20);}
+    if(p.type==='led')leds.push({id:p.id,a:P('+'),k:P('−'),on:false,i:0});
+  }
+  const VF=2.8,RD=15;let V;
+  const volt=i=>i<0?0:V[i];
+  for(let pass=0;pass<12;pass++){
+    const A=G.map(r=>Float64Array.from(r)),b=Float64Array.from(I);
+    for(const l of leds)if(l.on&&l.a!==l.k){
+      const g=1/RD;if(l.a>=0){A[l.a][l.a]+=g;b[l.a]+=VF*g;}if(l.k>=0){A[l.k][l.k]+=g;b[l.k]-=VF*g;}
+      if(l.a>=0&&l.k>=0){A[l.a][l.k]-=g;A[l.k][l.a]-=g;}
+    }
+    V=gauss(A,b);let same=true;
+    for(const l of leds){const on=volt(l.a)-volt(l.k)>VF;if(on!==l.on){l.on=on;same=false;}}
+    if(same)break;
+  }
+  const led={};for(const l of leds)led[l.id]=l.on?Math.max(0,(volt(l.a)-volt(l.k)-VF)/RD):0;
+  const v=ref=>volt(at(ref));
+  const short=power&&rails.some(([q,u])=>nets[m+'.'+q]===gnd||Math.abs(u-v(m+'.'+q))/.2>.5);
+  const over=power?TYPES.xiao.pins.map(q=>q.id).filter(q=>q[0]==='D'&&v(m+'.'+q)>3.6):[];
+  return {v,led,short,over};
+}
+function gauss(A,b){
+  const n=b.length;
+  for(let c=0;c<n;c++){
+    let p=c;for(let r=c+1;r<n;r++)if(Math.abs(A[r][c])>Math.abs(A[p][c]))p=r;
+    [A[c],A[p]]=[A[p],A[c]];[b[c],b[p]]=[b[p],b[c]];
+    for(let r=c+1;r<n;r++){const f=A[r][c]/A[c][c];if(!f)continue;for(let k=c;k<n;k++)A[r][k]-=f*A[c][k];b[r]-=f*b[c];}
+  }
+  for(let r=n-1;r>=0;r--){for(let k=r+1;k<n;k++)b[r]-=A[r][k]*b[k];b[r]/=A[r][r];}
+  return b;
+}
+const JOBS=[{n:1,pin:'D3',led:'D4',cmd:'prev',txt:'cofanie'},{n:2,pin:'D2',led:'D5',cmd:'toggle',txt:'pauza'},{n:3,pin:'D1',led:'D8',cmd:'next',txt:'następny'}];
+let checks=[],hasFilter=false,knobWired=false,fault='';
+function check(){
+  const m=mcu().id,none=new Set(),base={closed:none,high:none,knob:.5,power:true},idle=solve(base);
+  checks=[];fault='';
+  if(idle.short)fault='Zwarcie zasilania do masy';
+  else if(idle.over.length)fault=`Za wysokie napięcie na ${idle.over.join(', ')}`;
+  checks.push(fault?['bad','Zasilanie',fault+'. Keypad się nie uruchomi.']:['ok','Zasilanie','bez zwarcia']);
+  const keys=doc.parts.filter(p=>p.type==='key');
+  for(const j of JOBS){
+    const name=`Przycisk ${j.n} (${j.pin}, ${j.txt})`;
+    if(fault){checks.push(['bad',name,'najpierw napraw zasilanie']);continue;}
+    if(idle.v(m+'.'+j.pin)<.8){checks.push(['bad',name,`${j.pin} jest stale zwarty do masy`]);continue;}
+    const hit=keys.filter(k=>solve({...base,closed:new Set([k.id])}).v(m+'.'+j.pin)<.8);
+    checks.push(hit.length?['ok',name,'działa: '+hit.map(pname).join(', ')]:['bad',name,`żaden przycisk nie zwiera ${j.pin} do masy`]);
+  }
+  for(const j of JOBS){
+    const name=`Lampka ${j.n} (${j.led})`;
+    if(fault){checks.push(['bad',name,'najpierw napraw zasilanie']);continue;}
+    const s=solve({...base,high:new Set([j.led])}),lit=Object.entries(s.led).filter(([id,i])=>i>.001&&!(idle.led[id]>.001));
+    const max=Math.max(0,...lit.map(x=>x[1]));
+    checks.push(!lit.length?['bad',name,'nie świeci: sprawdź przewody i biegunowość']:max>.01?['warn',name,`za duży prąd (${(max*1000).toFixed(1)} mA), brakuje rezystora 33 Ω`]:['ok',name,`${(max*1000).toFixed(1)} mA`]);
+  }
+  const g=nets[m+'.GND'],d0=nets[m+'.D0'];
+  hasFilter=doc.parts.some(p=>p.type==='cap'&&[nets[p.id+'.1'],nets[p.id+'.2']].sort().join()===[g,d0].sort().join()&&g!==d0);
+  const lo=fault?0:solve({...base,knob:0}).v(m+'.D0'),hi=fault?0:solve({...base,knob:1}).v(m+'.D0');
+  knobWired=doc.parts.some(p=>p.type==='pot')&&Math.abs(hi-lo)>.1;
+  checks.push(fault?['bad','Gałka (D0)','najpierw napraw zasilanie']:Math.abs(hi-lo)<2.5?['bad','Gałka (D0)',knobWired?'działa tylko w części zakresu':'D0 nie widzi ruchu gałki']:
+    hi<lo?['warn','Gałka (D0)','działa odwrotnie: zamień końce L i P']:hasFilter?['ok','Gałka (D0)','pełny zakres, z filtrem']:['warn','Gałka (D0)','działa, ale bez kondensatora odczyt drży']);
+  if(!live.on)$('checks').innerHTML=checks.map(([s,n,t])=>`<li><span class="st ${s}">${{ok:'Dobrze',warn:'Uwaga',bad:'Błąd'}[s]}</span><span>${esc(n)}<br><span class="muted">${esc(t)}</span></span></li>`).join('');
+}
+
+/* ---------- Firmware keypada (przyciski jak w 1.11, gałka według planu z modułem radia) ---------- */
+const TRACKS=['Utwór 1','Utwór 2','Utwór 3','Utwór 4','Utwór 5'];
+const phone={near:true,paired:true,track:0,playing:true,volume:6};
+const fw={on:false,mode:'off'};
+let lamps=[0,0,0],sol=null,solKey='',adc=0,lastFrame=0;
+function boot(now,mode='normal'){
+  Object.assign(fw,{on:true,mode,boot:now,conn:false,seen:now,lamp:'idle',since:now,fade:[-1e9,-1e9,-1e9],gauge:null,gaugeSeen:null,prev:[false,false,false],since2:0,hold2:false,
+    first:0,resetDone:false,level:null,pending:0,sync:null,needSync:false,mod:null,modAt:now,step:now,flash:0,exitReady:false});
+  log('Keypad',mode==='update'?'Tryb aktualizacji: lampki 1 i 3 na przemian z 2':'Start, rozgłaszanie C6-iPhone-Pilot');
+}
+function power(on){
+  if(on&&fault){hint(fault+'. Popraw przewody, zanim włączysz zasilanie.',true);return;}
+  if(on)boot(performance.now());
+  else if(fw.on){fw.on=false;fw.mode='off';fw.conn=false;log('Keypad','Zasilanie wyłączone');}
+  status();
+}
+function drop(why){if(fw.conn){fw.conn=false;fw.sync=null;fw.needSync=false;log('Bluetooth',why);}}
+const NAMES={prev:'poprzedni',next:'następny',toggle:'pauza / odtwarzanie',volup:'głośniej',voldown:'ciszej'},USAGE={prev:'0xB6',next:'0xB5',toggle:'0xCD',volup:'0xE9',voldown:'0xEA'};
+function send(cmd,quiet){
+  if(!fw.conn){log('Keypad',`${NAMES[cmd]}: odrzucone, brak iPhone'a`);return;}
+  if(cmd==='next')phone.track=(phone.track+1)%TRACKS.length;
+  if(cmd==='prev')phone.track=(phone.track+TRACKS.length-1)%TRACKS.length;
+  if(cmd==='toggle')phone.playing=!phone.playing;
+  if(cmd==='volup')phone.volume=Math.min(16,phone.volume+1);
+  if(cmd==='voldown')phone.volume=Math.max(0,phone.volume-1);
+  netLast.cmd=NAMES[cmd];packet('cmd',NAMES[cmd]);packet('media',cmd.startsWith('vol')?'głośność':'utwór',500);if(carOn()&&!cmd.startsWith('vol'))packet('car','utwór',750);
+  if(!quiet)log('Bluetooth',`Do iPhone'a: ${NAMES[cmd]} (${USAGE[cmd]})`);
+  wave();status();
+}
+const levelOf=v=>Math.floor((v*16+2047)/4095),bound=k=>(2*k+1)*4095/32;
+const MODULE_LOST_MS=2000;
+function setModule(found){
+  if(fw.mod===found)return;
+  fw.mod=found;log('Keypad',found?'Wykryto moduł radia: gałka steruje radiem':"Brak modułu radia: gałka steruje iPhone'em");status();
+}
+function firmware(now,read){
+  if(fw.mode==='update'){
+    const d=read('D2')<.8;
+    if(!d)fw.exitReady=true;
+    if((d&&fw.exitReady)||now-fw.boot>300000){log('Keypad','Wyjście z trybu aktualizacji');boot(now);status();}
+    return;
+  }
+  const keys=JOBS.map(j=>read(j.pin)<.8);
+  keys.forEach((d,i)=>{
+    if(d&&!fw.prev[i]){
+      if(fw.conn&&fw.lamp==='steady'){fw.fade[i]=now;fw.gauge=null;}
+      send(JOBS[i].cmd);
+      if(i===1){fw.hold2=true;fw.since2=now;}
+    }
+    if(!d&&i===1)fw.hold2=false;
+  });
+  fw.prev=keys;
+  if(fw.hold2&&now-fw.since2>=5000){drop('Rozłączono na czas aktualizacji');boot(now,'update');fw.exitReady=false;status();return;}
+  if(!fw.resetDone){
+    const up=now-fw.boot;
+    if(!keys[0]){fw.first=0;if(up>=10000)fw.resetDone=true;}
+    else if(!fw.first){if(up<10000)fw.first=now;else fw.resetDone=true;}
+    else if(now-fw.first>=5000){fw.resetDone=true;drop('Rozłączono');phone.paired=false;fw.flash=now+1600;log('Keypad','Usunięto zapamiętane telefony');status();}
+  }
+  if(phone.near&&phone.paired){
+    if(!fw.conn&&now-fw.seen>1000){fw.conn=true;fw.needSync=true;log('Bluetooth',"iPhone połączony");status();}
+  }else fw.seen=now;
+  if(!fw.conn){if(fw.lamp!=='idle'){fw.lamp='idle';fw.since=now;}}
+  else if(fw.lamp==='idle'){fw.lamp='blink';fw.since=now;}
+  else if(fw.lamp==='blink'&&now-fw.since>=1200){fw.lamp='steady';fw.since=now;}
+  // Gałka: 16 kroków z histerezą, prawo = ciszej
+  const x=4095-Math.min(4095,adc*4095/3200);
+  if(fw.level===null)fw.level=levelOf(x);
+  while(fw.level<16&&x>=bound(fw.level)+48){fw.level++;fw.pending++;}
+  while(fw.level>0&&x<=bound(fw.level-1)-48){fw.level--;fw.pending--;}
+  // Pasek głośności: każda lampka to 1/3 ze 100%, po 1,5 s wraca zwykłe światło
+  if(fw.gaugeSeen!==null&&fw.gaugeSeen!==fw.level&&fw.lamp==='steady')fw.gauge={at:now,v:fw.gauge?.v||[1,1,1]};
+  fw.gaugeSeen=fw.level;
+  if(fw.gauge){
+    const hold=now-fw.gauge.at<1500,k=1-Math.exp(-(now-lastFrame)/90);let done=!hold;
+    fw.gauge.v=fw.gauge.v.map((v,i)=>{const g=hold?Math.max(0,Math.min(1,fw.level*3/16-i)):1,n=v+(g-v)*k;if(Math.abs(g-n)<.004)return g;done=false;return n;});
+    if(done||fw.lamp!=='steady')fw.gauge=null;
+  }
+  // Zasada: jest moduł radia, gałka steruje radiem. Nie ma go, gałka wraca do iPhone'a.
+  if(dummy.on){fw.modAt=now;setModule(true);}
+  else if(now-fw.modAt>MODULE_LOST_MS)setModule(false);
+  if(fw.mod===null)return;  // jeszcze szuka modułu
+  if(fw.mod){
+    fw.sync=null;fw.needSync=false;
+    if(!fw.pending||now-fw.step<250)return;
+    if(!dummy.on){setModule(false);return;}  // brak odpowiedzi: ten krok wykona iPhone
+    fw.step=now;const at=fw.level-fw.pending,u=fw.pending>0;fw.pending+=u?-1:1;knobToRadio(at,at+(u?1:-1));return;
+  }
+  if(!fw.conn){fw.pending=0;return;}
+  if(fw.needSync){fw.needSync=false;fw.sync={down:16,up:0};log('Keypad',`Ustawiam głośność iPhone'a na poziom gałki (${fw.level}/16)`);}
+  if(fw.sync){
+    fw.pending=0;if(now-fw.step<210)return;fw.step=now;
+    if(fw.sync.down>0){fw.sync.down--;send('voldown',true);}
+    else if(fw.sync.up<fw.level){fw.sync.up++;send('volup',true);}
+    else{fw.sync=null;log('Keypad',`Głośność ustawiona: ${fw.level}/16`);}
+  }else if(fw.pending&&now-fw.step>=250){fw.step=now;const u=fw.pending>0;fw.pending+=u?-1:1;send(u?'volup':'voldown');}
+}
+function lampLevels(now){
+  if(!fw.on)return[0,0,0];
+  if(fw.mode==='update'){const p=Math.floor(now/300)%2;return[0,1,2].map(i=>((i===1)!==!!p)?1:0);}
+  if(now<fw.flash){const v=Math.floor((fw.flash-now)/80)%2?1:0;return[v,v,v];}
+  const e=now-fw.since;
+  if(fw.lamp==='blink'){const v=Math.floor(e/200)%2;return[v,v,v];}
+  if(fw.lamp==='idle')return[0,1,2].map(i=>{let d=Math.abs(e%1800-i*600);if(d>900)d=1800-d;return d>=600?0:(1+Math.cos(Math.PI*d/600))/2;});
+  if(fw.gauge)return fw.gauge.v;
+  return[0,1,2].map(i=>{const f=now-fw.fade[i];return f>=700?1:1-.65*(1-Math.cos(2*Math.PI*f/700))/2;});
+}
+function frame(now){
+  if(live.on)liveFrame(now);
+  const pw=powered(),levels=live.on?live.lamps:lampLevels(now),high=new Set(pw?JOBS.filter((_,i)=>levels[i]>.01).map(j=>j.led):[]);
+  const key=[...down].sort()+'|'+[...high]+'|'+doc.knob+'|'+pw;
+  if(key!==solKey){sol=solve({closed:down,high,knob:doc.knob,power:pw});solKey=key;}
+  if(fw.on&&!live.on){
+    if(sol.short||sol.over.length){hint(sol.short?'Zwarcie zasilania. Keypad wyłączony.':`Za wysokie napięcie na ${sol.over.join(', ')}. Keypad wyłączony.`,true);power(false);}
+    else{
+      const m=mcu().id;
+      const target=knobWired?sol.v(m+'.D0')/3.3*3232+(hasFilter?0:(Math.random()-.5)*160):1600+900*Math.sin(now/700)+(Math.random()-.5)*300;
+      adc=fw.level===null?target:adc+(target-adc)*Math.min(1,(now-lastFrame)/40);
+      firmware(now,q=>sol.v(m+'.'+q));
+    }
+  }
+  lastFrame=now;
+  for(const p of doc.parts)if(p.type==='led'){
+    let duty=0;JOBS.forEach((j,i)=>{if(nets[p.id+'.+']===nets[mcu().id+'.'+j.led]||reach(p.id,j.led))duty=Math.max(duty,levels[i]);});
+    const i=sol.led[p.id]||0,b=live.on?(i>.0002?duty:0):i>.0002?Math.min(1,i/.0065)*(duty||1):0,g=document.getElementById('glow-'+p.id);
+    if(g)g.setAttribute('opacity',b.toFixed(3));
+  }
+  requestAnimationFrame(frame);
+}
+let reachCache={};
+function reach(led,pin){ // które wyjście zasila lampkę
+  const k=led+pin;if(k in reachCache)return reachCache[k];
+  return reachCache[k]=!fault&&solve({closed:new Set(),high:new Set([pin]),knob:.5,power:true}).led[led]>.0002;
+}
+
+/* ---------- Rysowanie ---------- */
+const PINCOL={D0:'#8a4fd0',D1:'#2f74d0',D2:'#2b9a5b',D3:'#d8762a',D4:'#b99a10',D5:'#cc4b8b',D8:'#1c9bb0','5V':'#a01818'};
+function netColor(net){
+  const m=mcu().id;if(net===nets[m+'.GND'])return'var(--gnd)';if(net===nets[m+'.3V3'])return'var(--v3)';
+  for(const k in PINCOL)if(net===nets[m+'.'+k])return PINCOL[k];
+  return'#7a8f88';
+}
+function route(a,b,via,lane){
+  const s={x:a.x+a.dx*18,y:a.y+a.dy*18},e={x:b.x+b.dx*18,y:b.y+b.dy*18};let mid;
+  if(via.length)mid=via.map(([x,y])=>({x,y}));
+  else if(a.dy&&b.dy){const y=(s.y+e.y)/2+lane;mid=[{x:s.x,y},{x:e.x,y}];}
+  else if(a.dx&&b.dx){const x=(s.x+e.x)/2+lane;mid=[{x,y:s.y},{x,y:e.y}];}
+  else mid=[a.dx?{x:e.x,y:s.y}:{x:s.x,y:e.y}];
+  const pts=[a,s,...mid,e,b],out=[pts[0]];
+  for(const p of pts){const q=out.at(-1);if(Math.hypot(p.x-q.x,p.y-q.y)>1)out.push(p);}
+  return out;
+}
+function path(pts){
+  let d=`M${pts[0].x} ${pts[0].y}`;
+  for(let i=1;i<pts.length-1;i++){
+    const p=pts[i],a=pts[i-1],b=pts[i+1],la=Math.hypot(a.x-p.x,a.y-p.y),lb=Math.hypot(b.x-p.x,b.y-p.y),r=Math.min(12,la/2,lb/2);
+    d+=`L${p.x+(a.x-p.x)/la*r} ${p.y+(a.y-p.y)/la*r}Q${p.x} ${p.y} ${p.x+(b.x-p.x)/lb*r} ${p.y+(b.y-p.y)/lb*r}`;
+  }
+  return d+`L${pts.at(-1).x} ${pts.at(-1).y}`;
+}
+function shape(p){
+  const t=TYPES[p.type],w=t.w,h=t.h;
+  switch(p.type){
+    case'xiao':return`<rect class="pcb" width="${w}" height="${h}" rx="14"/><rect class="shield" x="66" y="-10" width="58" height="34" rx="5"/><rect class="shield" x="52" y="118" width="86" height="100" rx="4"/>
+      <text x="95" y="160" text-anchor="middle" font-size="14" fill="#1c2623" font-weight="650">XIAO</text><text x="95" y="179" text-anchor="middle" font-size="12.5" fill="#1c2623">ESP32-C6</text>
+      ${t.pins.map(q=>`<text class="pinlbl" x="${q.x?w-14:14}" y="${q.y+4}" text-anchor="${q.x?'end':'start'}">${q.id}</text>`).join('')}`;
+    case'key':return`<path class="lead" d="M48 0V110"/><rect class="body" x="4" y="13" width="88" height="84" rx="10"/><rect class="cap" data-key="${p.id}" tabindex="0" role="button" aria-label="${esc(pname(p))}" x="14" y="21" width="68" height="68" rx="8"/><text class="cap-t" x="48" y="64">${esc(p.label||'•')}</text>`;
+    case'pot':return`<path class="lead" d="M25 110V150M65 110V150M105 110V150"/><rect class="body" width="${w}" height="122" rx="12"/>
+      <circle data-knob="${p.id}" cx="65" cy="58" r="54" fill="transparent" style="cursor:grab"/><g id="knob-${p.id}"><circle class="knob" data-knob="${p.id}" tabindex="0" role="slider" aria-label="Gałka" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(doc.knob*100)}" cx="65" cy="58" r="42"/><path d="M65 22V42" stroke="#f2f5f4" stroke-width="5" stroke-linecap="round" pointer-events="none"/></g>
+      ${t.pins.map(q=>`<text class="sub" x="${q.x}" y="116">${q.id}</text>`).join('')}`;
+    case'led':return`<circle id="glow-${p.id}" cx="22" cy="32" r="64" fill="url(#glow)" opacity="0" pointer-events="none"/><path class="lead" d="M22 0V70"/><path class="body" d="M6 48V28a16 16 0 0 1 32 0V48Z"/><text x="22" y="38" class="sub">LED</text><text class="sub" x="36" y="9">+</text><text class="sub" x="36" y="68">−</text>`;
+    case'cap':return`<path class="lead" d="M15 0V31M15 43V74"/><path d="M1 31H29M1 43H29" stroke="var(--part-line)" stroke-width="5"/><rect width="30" height="74" fill="transparent"/>`;
+    case'rail':return`<rect class="body" y="-13" width="${w}" height="${h+10}" rx="8"/>`;
+    default:return`<path class="lead" d="M15 0V74"/><rect class="body" x="3" y="16" width="24" height="42" rx="5"/>`;
+  }
+}
+function label(p){
+  const t=TYPES[p.type],f=p.rot%180?{w:t.h,h:t.w}:{w:t.w,h:t.h},cx=p.x+t.w/2,cy=p.y+t.h/2;
+  if(p.type==='pot')return`<text class="lbl" x="${cx}" y="${p.y-9}">Gałka B100K</text>`;
+  if(p.type==='rail')return`<text class="lbl" x="${cx}" y="${p.y+22}">Wspólna masa (GND)</text>`;
+  const s={r33:'33 Ω',r1k:'1 kΩ',cap:'100 nF'}[p.type];
+  if(!s)return'';
+  return p.rot%180?`<text class="lbl" x="${cx}" y="${cy-f.h/2-5}">${s}</text>`:`<text class="lbl" x="${cx+f.w/2+6}" y="${cy+5}" style="text-anchor:start">${s}</text>`;
+}
+function draw(){
+  let h=`<defs><radialGradient id="glow"><stop offset="0" stop-color="#fff6cf"/><stop offset=".3" stop-color="#ffe48a" stop-opacity=".85"/><stop offset="1" stop-color="#ffd75e" stop-opacity="0"/></radialGradient>
+    <pattern id="dots" width="30" height="30" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.6" fill="var(--dot)"/></pattern></defs>
+    <rect id="bg" x="-4000" y="-4000" width="9000" height="9000" fill="url(#dots)"/>`;
+  for(const p of doc.parts){const t=TYPES[p.type];
+    h+=`<g class="part${sel?.part===p.id?' sel':''}${down.has(p.id)?' down':''}" data-part="${p.id}"><g class="g" transform="translate(${p.x} ${p.y}) rotate(${p.rot} ${t.w/2} ${t.h/2})">${shape(p)}</g>${label(p)}</g>`;}
+  doc.wires.forEach((w,i)=>{const d=path(route(pinPos(w.a),pinPos(w.b),w.via,((i*3)%7-3)*7));
+    h+=`<path class="hit" data-wire="${i}" d="${d}"/><path class="wire${sel?.wire===i?' sel':''}" d="${d}" stroke="${sel?.wire===i?'var(--accent)':netColor(nets[w.a])}"/>`;});
+  for(const p of doc.parts)for(const q of TYPES[p.type].pins){const r=p.id+'.'+q.id,o=pinPos(r);
+    h+=`<circle class="pinhit" data-pin="${esc(r)}" cx="${o.x}" cy="${o.y}" r="14"><title>${esc(pname(p))}: ${esc(q.id)}</title></circle><circle class="pin${from===r?' from':''}" cx="${o.x}" cy="${o.y}" r="6.5"/>`;}
+  const m=mcu();
+  svg.innerHTML=h+`<g id="wave" transform="translate(${m.x+95} ${m.y+275})" pointer-events="none"></g><path id="ghost" class="ghost"/>`;
+  turn();
+}
+function turn(){for(const p of doc.parts)if(p.type==='pot'){const g=document.getElementById('knob-'+p.id);g?.setAttribute('transform',`rotate(${-135+doc.knob*270} 65 58)`);g?.firstElementChild.setAttribute('aria-valuenow',Math.round(doc.knob*100));}}
+let lastWave=0;
+function wave(){
+  const g=$('wave'),now=performance.now();if(!g||now-lastWave<300||matchMedia('(prefers-reduced-motion:reduce)').matches)return;lastWave=now;
+  const c=document.createElementNS(NS,'circle');g.append(c);
+  c.animate([{r:'8px',opacity:1},{r:'90px',opacity:0}],{duration:800,easing:'ease-out'}).onfinish=()=>c.remove();
+}
+function changed(){buildNets();reachCache={};solKey='';check();draw();inspect();save();
+  if(fw.on&&fault){hint(fault+'. Keypad wyłączony.',true);power(false);}
+  else if(!fault&&$('hint').className)hint(tip());
+  $('bUndo').disabled=live.on||!undo.length;}
+
+/* ---------- Panele ---------- */
+let t0=performance.now();
+function log(src,text){
+  const li=document.createElement('li'),t=document.createElement('time'),d=document.createElement('span');
+  t.className='num';t.textContent=((performance.now()-t0)/1000).toFixed(1)+' s';d.textContent=src+': '+text;li.append(t,d);$('log').prepend(li);
+  while($('log').children.length>60)$('log').lastChild.remove();
+}
+let hintTimer;
+const NETTIP='Kliknij urządzenie lub połączenie, żeby zobaczyć szczegóły.';
+const tip=()=>view==='mod'?MODTIP:view==='net'?NETTIP:live.on?LIVETIP:TIP,showTip=()=>hint(tip());
+const TIP='Kliknij pin, a potem drugi pin, żeby poprowadzić przewód. Klawisze 1, 2, 3 wciskają przyciski.';
+function hint(t,bad){$('hint').textContent=t;$('hint').className=bad?'bad':'';clearTimeout(hintTimer);if(t!==tip())hintTimer=setTimeout(()=>hint(tip()),bad?7000:4000);}
+function status(){
+  netUpdate();
+  if(live.on){liveStatus();return;}
+  $('bPower').setAttribute('aria-pressed',fw.on);$('bPhone').setAttribute('aria-pressed',phone.near);
+  $('mode').textContent=!fw.on?'Wyłączony':fw.mode==='update'?'Tryb aktualizacji. Wciśnij pauzę, aby wyjść.':fw.conn?'Połączony z telefonem':'Szuka telefonu';
+  $('phone').textContent=fw.conn?'połączony':!phone.near?'poza zasięgiem':!phone.paired?'niesparowany':'w pobliżu';
+  $('track').textContent=TRACKS[phone.track]+(phone.playing?', gra':', pauza');
+  $('volT').textContent=phone.volume+' / 16';$('vol').firstElementChild.style.width=phone.volume/16*100+'%';
+  $('bPair').hidden=phone.paired||!fw.on||!phone.near;
+}
+function inspect(){
+  if(view==='mod'){modInspect();return;}
+  if(view==='net'){netInspect();return;}
+  const s=$('insp');$('bDel').disabled=live.on||!sel||(sel.part&&TYPES[part(sel.part)?.type]?.fixed);$('bRot').disabled=live.on||!sel?.part;$('bClear').disabled=$('bRef').disabled=live.on;
+  if(sel?.wire!=null){const w=doc.wires[sel.wire],n=r=>{const o=pinPos(r);return esc(pname(o.p)+': '+o.q.id);};
+    s.innerHTML=`<h2>Przewód</h2><dl><dt>Od</dt><dd>${n(w.a)}</dd><dt>Do</dt><dd>${n(w.b)}</dd></dl>${live.on?'':'<p class="muted">Przeciągnij przewód, żeby zmienić jego przebieg.</p>'}`;return;}
+  if(!sel?.part){s.innerHTML=`<h2>Zaznaczenie</h2><p class="muted">Kliknij część lub przewód, żeby zobaczyć szczegóły i pomiary.</p>`;return;}
+  const p=part(sel.part),t=TYPES[p.type];
+  const pins=t.pins.map(q=>{const r=p.id+'.'+q.id,to=doc.wires.filter(w=>w.a===r||w.b===r).map(w=>{const o=pinPos(w.a===r?w.b:w.a);return pname(o.p)+' '+o.q.id;});
+    if(!to.length&&p.type==='rail')return'';
+    return`<dt>${esc(q.id)}</dt><dd>${to.length?esc(to.join(', ')):'<span class="muted">niepodłączony</span>'}${to.length&&powered()&&sol?` <span class="num muted">${Math.abs(sol.v(r)).toFixed(2)} V</span>`:''}</dd>`;}).join('');
+  s.innerHTML=`<h2>${esc(pname(p))}</h2><p>${t.info}</p><dl>${pins}</dl>${live.on?'<p class="muted">Napięcia są obliczone z modelu, nie zmierzone.</p>':''}`;
+}
+setInterval(()=>{if(live.on)liveStatus();if(sel?.part&&powered())inspect();},500);
+$('parts').innerHTML=PALETTE.map(t=>`<button data-add="${t}">${TYPES[t].name}</button>`).join('');
+$('parts').onclick=e=>{
+  const t=e.target.dataset.add;if(!t)return;$('addMenu').open=false;mark();
+  let n=1;while(part(t+'x'+n))n++;
+  const same=doc.parts.filter(p=>p.type===t).length,x=Math.round(vb.x+vb.w/2+(n%5-2)*40),y=Math.round(vb.y+vb.h*.45+(n%5)*24);
+  doc.parts.push({id:t+'x'+n,type:t,x,y,rot:0,label:t==='key'||t==='led'?String(same+1):''});
+  sel={part:t+'x'+n};changed();hint(`Dodano: ${TYPES[t].name}. Przeciągnij na miejsce.`);
+};
+function remove(){
+  if(!sel)return;
+  if(sel.wire!=null){mark();doc.wires.splice(sel.wire,1);}
+  else{const p=part(sel.part);if(TYPES[p.type].fixed){hint('Płytki keypada nie można usunąć.');return;}
+    mark();doc.wires=doc.wires.filter(w=>!w.a.startsWith(p.id+'.')&&!w.b.startsWith(p.id+'.'));doc.parts=doc.parts.filter(q=>q!==p);down.delete(p.id);}
+  sel=null;changed();
+}
+function connect(a,b){
+  if(a===b)return;
+  if(doc.wires.some(w=>(w.a===a&&w.b===b)||(w.a===b&&w.b===a))){hint('Te piny są już połączone.');return;}
+  mark();doc.wires.push({a,b,via:[]});sel=null;changed();
+  const n=r=>{const o=pinPos(r);return pname(o.p)+' '+o.q.id;};
+  if(!fault)hint(`Połączono: ${n(a)} z ${n(b)}.`);
+}
+$('bUndo').onclick=()=>{if(!undo.length)return;doc=JSON.parse(undo.pop());sel=null;from=null;down.clear();changed();};
+$('bDel').onclick=remove;
+$('bRot').onclick=()=>{if(!sel?.part)return;mark();const p=part(sel.part);p.rot=(p.rot+90)%360;loosen(p.id);changed();};
+$('bClear').onclick=()=>{mark();doc.wires=[];sel=null;changed();hint('Przewody odłączone. „Cofnij” je przywraca.');};
+$('bRef').onclick=()=>{mark();const k=doc.knob;doc=reference();doc.knob=k;sel=null;changed();fit();};
+$('bFit').onclick=()=>fit();
+$('bPower').onclick=()=>power(!fw.on);
+$('bPhone').onclick=()=>{phone.near=!phone.near;if(!phone.near)drop('iPhone poza zasięgiem');status();};
+$('bPair').onclick=()=>{phone.paired=true;fw.seen=performance.now();log('Bluetooth','Parowanie zaakceptowane');status();};
+$('bLog').onclick=()=>{$('log').innerHTML='';};
+// Przesuwa część razem z końcówkami jej przewodów, zachowując resztę ich przebiegu.
+function shift(q,x,y){
+  const dx=x-q.x,dy=y-q.y;if(!dx&&!dy)return;
+  for(const w of doc.wires)for(const [ref,end] of [[w.a,0],[w.b,1]]){
+    if(!ref.startsWith(q.id+'.')||!w.via.length)continue;
+    if(w.via.length===1){w.via=[];continue;}
+    const n=w.via.length,v=w.via[end?n-1:0],u=w.via[end?n-2:1],upright=pinPos(ref).dy!==0;
+    if(n===2){upright?v[0]+=dx:v[1]+=dy;continue;}
+    v[0]+=dx;v[1]+=dy;upright?u[1]+=dy:u[0]+=dx;
+  }
+  q.x=x;q.y=y;
+}
+// Po obrocie przewody części wracają do automatycznego przebiegu.
+function loosen(id){for(const w of doc.wires)if(w.a.startsWith(id+'.')||w.b.startsWith(id+'.'))w.via=[];}
+
+/* ---------- Warstwa „Urządzenia” ---------- */
+let view='wires',netSel=null,netAt={};
+const netLast={cmd:''};
+// Relacje. Nowe urządzenie dodaje się w DEVS, a jego połączenia w LANES.
+// at: [kolumna, wiersz] w szerokim oknie, tall: w wąskim. Połączone urządzenia muszą sąsiadować.
+const DEVS={
+  pc:{at:[0,0],tall:[0,0],name:'Komputer',icon:'M-34-26H34V16H-34ZM-48 26H48',info:'Zasila keypad przez USB, odczytuje jego stan i wysyła aktualizacje przez Bluetooth. Muzyką nie steruje.'},
+  pad:{at:[1,0],tall:[0,1],name:'Keypad',icon:'M-46-24H46V24H-46ZM-34 2H-20V14H-34ZM-13 2H1V14H-13ZM8 2H22V14H8ZM26-8A7 7 0 1 0 40-8A7 7 0 1 0 26-8',info:'Zamienia przyciski i gałkę na polecenia dla iPhone\'a. Działa też bez komputera, wystarczy zasilanie.'},
+  phone:{at:[2,0],tall:[1,1],name:'iPhone',icon:'M-17-32H17V32H-17ZM-5 24H5',info:'Odtwarza muzykę. To iPhone nawiązuje połączenie z keypadem, keypad może tylko się ogłaszać.'},
+  mod:{at:[1,1],tall:[0,2],dummy:true,name:'Moduł radia',icon:'M-22-20H22V22H-22ZM-9-6H9V10H-9ZM-22-8H-30M-22 4H-30M-22 16H-30M22-8H30M22 4H30M22 16H30M-8-28A12 12 0 0 1 8-28',info:'Atrapa: tego urządzenia jeszcze nie ma. Odbiera z keypada tylko zmianę głośności i przekazuje ją radiu przez KEY1.'},
+  radio:{at:[2,1],tall:[1,2],dummy:true,name:'Radio',icon:'M-46-22H46V24H-46ZM-20-12H20V4H-20ZM-37-4A6 6 0 1 0-25-4A6 6 0 1 0-37-4M25-4A6 6 0 1 0 37-4A6 6 0 1 0 25-4M-20 14H20',info:'Atrapa radia samochodowego. Zmianę oporu na KEY1 odczytuje jak wciśnięcie przycisku na kierownicy. Z iPhone\'em łączy się koncepcyjnie przez CarPlay.'}
+};
+// Atrapa modułu i radia. Z symulowanego keypada dociera do niej tylko głośność. Prawdziwy keypad modułu nie wykrywa.
+const dummy={on:true,car:true,vol:15,max:30,key:'',last:'',pending:0,timer:0};
+// Opory jak w firmware/RadioModule/Key1Volume.h
+const RKEYS={volup:'głośniej',voldown:'ciszej'},ROHMS={volup:'4,9 kΩ',voldown:'15 kΩ'};
+const PRESS_MS=100,GAP_MS=100;
+const padOn=()=>live.on?liveOk()&&live.mode==='normal':fw.on&&fw.mode==='normal';
+// null: jeszcze nie wiadomo
+const modFound=()=>live.on?false:fw.mod;
+const knobTarget=()=>!padOn()?'–':modFound()===null?'szukam modułu':modFound()?'radiem':"iPhone'em";
+// Pełny obrót gałki (16 stopni) obejmuje całą skalę radia, więc stopień to czasem dwa wciśnięcia.
+const radioAt=level=>Math.floor((level*dummy.max+8)/16);
+function knobToRadio(from,to){
+  const n=radioAt(to)-radioAt(from);packet('link',to>from?'głośniej':'ciszej');
+  setTimeout(()=>dummyPress(n),view==='net'?750:0);
+}
+let dummyLog;
+function dummyPress(n){
+  if(!dummy.on){log('Atrapa','moduł nie działa, bo radio nie daje 5 V');return;}
+  dummy.pending=Math.max(-dummy.max,Math.min(dummy.max,dummy.pending+n));if(!dummy.timer)key1Step();
+}
+// Jedno wciśnięcie: opór między KEY1 a masą przez 100 ms, potem 100 ms przerwy.
+function key1Step(){
+  dummy.timer=0;
+  if(!dummy.on||!dummy.pending){dummy.pending=0;return;}
+  const key=dummy.pending>0?'volup':'voldown';dummy.pending-=key==='volup'?1:-1;
+  dummy.key=ROHMS[key];dummy.last=`${ROHMS[key]}, ${RKEYS[key]}`;packet('key1',dummy.last);
+  dummy.vol=Math.max(0,Math.min(dummy.max,dummy.vol+(key==='volup'?1:-1)));netUpdate();
+  clearTimeout(dummyLog);dummyLog=setTimeout(()=>log('Atrapa',`głośność radia ${dummy.vol} / ${dummy.max}`),500);
+  dummy.timer=setTimeout(()=>{dummy.key='';netUpdate();dummy.timer=setTimeout(key1Step,GAP_MS);},PRESS_MS);
+}
+// Zasada z CallGuard.h: połączenie, które dzwoni 5 s, keypad odrzuca. Odebranego nie rusza.
+const CALL_MS=5000,CALLS={ringing:'dzwoni',ended:'koniec dzwonienia',declined:'odrzucone przez keypad',decline_failed:'nie udało się odrzucić'};
+const call={state:'',timer:0};
+function callState(s,who){call.state=s;log(who,'Połączenie: '+CALLS[s]);if(s==='ringing')packet('media','ktoś dzwoni');if(s==='declined')packet('cmd','odrzuć połączenie');netUpdate();}
+function callAct(a){
+  clearTimeout(call.timer);
+  if(a==='answer'){call.state='';log('iPhone','połączenie odebrane, keypad nic nie robi');netUpdate();return;}
+  callState('ringing','iPhone');
+  call.timer=setTimeout(()=>{if(live.on||call.state!=='ringing')return;if(padOn()&&fw.conn)callState('declined','Keypad');else log('Keypad','brak połączenia z iPhone\'em, telefon dzwoni dalej');},CALL_MS);
+}
+function dummyAct(a){
+  if(a==='ring'||a==='answer'){callAct(a);return;}
+  if(a==='power'){dummy.on=!dummy.on;dummy.key='';dummy.pending=0;log('Atrapa',dummy.on?'radio włączone, moduł ma zasilanie':'radio wyłączone, moduł bez zasilania');netUpdate();}
+  else if(a==='car'){dummy.car=!dummy.car;log('Koncepcja',dummy.car?'CarPlay połączony':'CarPlay rozłączony');netUpdate();if(carOn()){packet('car','dźwięk i ekran');packet('touch','sterowanie',500);}}
+  else dummyPress(a==='volup'?1:-1);
+}
+const LANES={
+  state:{from:'pad',to:'pc',slot:-1,name:'Stan keypada',short:'Stan',via:'Kabel USB',info:'Przyciski, gałka, jasność lampek i zdarzenia. Keypad wysyła je tylko wtedy, gdy emulator o nie prosi.'},
+  ask:{from:'pc',to:'pad',slot:0,name:'Zasilanie i zapytania',short:'Zasilanie',via:'Kabel USB',info:'Prąd dla keypada oraz prośby emulatora o bieżący stan.'},
+  ota:{from:'pc',to:'pad',slot:1,name:'Aktualizacja',short:'Aktualizacja',via:'Bluetooth',info:'Nowe oprogramowanie, podpisane kluczem z tego komputera. Droga otwiera się po przytrzymaniu pauzy przez 5 s; wtedy iPhone jest odłączony.'},
+  cmd:{from:'pad',to:'phone',slot:-.5,name:'Polecenia',short:'Polecenia',via:'Bluetooth, jak klawisze multimedialne',info:'Cofanie, pauza i następny utwór. Połączenie, które dzwoni 5 s, keypad odrzuca. Gdy keypad nie wykryje modułu radia, idzie tędy także głośność z gałki.'},
+  media:{from:'phone',to:'pad',slot:.5,name:'Utwór i głośność',short:'Utwór',via:'Bluetooth, Apple Media Service',info:'iPhone podaje tytuł, wykonawcę, odtwarzanie i głośność.'},
+  link:{from:'pad',to:'mod',slot:0,concept:true,name:'Głośność radia',short:'Głośność',via:'Bluetooth LE (koncepcja)',info:'Do modułu dociera tylko sygnał głośniej lub ciszej z gałki. Przyciski 1, 2, 3 sterują wyłącznie iPhone\'em. Bez odpowiedzi modułu gałka wraca do iPhone\'a. Prawdziwy keypad zawsze jest w tym drugim stanie, bo modułu jeszcze nie ma.'},
+  key1:{from:'mod',to:'radio',slot:-.5,name:'KEY1',short:'KEY1',via:'Przewód, zmiana oporu',info:'Atrapa. Opór między KEY1 a masą: ok. 4,9 kΩ to głośniej, ok. 15 kΩ to ciszej, przerwa to puszczony przycisk. Jedno wciśnięcie trwa 0,1 s. Radio musi się najpierw nauczyć tych oporów.'},
+  v5:{from:'radio',to:'mod',slot:.5,name:'Zasilanie',short:'5 V',via:'Kabel USB z radia',info:'Atrapa. Moduł działa tylko przy włączonym radiu.'},
+  car:{from:'phone',to:'radio',slot:-.5,concept:true,name:'CarPlay',short:'CarPlay',via:'CarPlay (koncepcja)',info:'Koncepcja, istnieje tylko w emulatorze. iPhone przekazuje radiu dźwięk i obraz na ekran.'},
+  touch:{from:'radio',to:'phone',slot:.5,concept:true,name:'Sterowanie',short:'Dotyk',via:'CarPlay (koncepcja)',info:'Koncepcja, istnieje tylko w emulatorze. Radio przekazuje iPhone\'owi dotyk ekranu i przyciski.'}
+};
+const carOn=()=>dummy.on&&dummy.car;
+function netState(){
+  const upd=live.on?liveOk()&&live.mode==='update':fw.on&&fw.mode==='update';
+  const d=live.on&&liveOk()&&live.mode==='normal'?live.data:null,usb=live.on?live.usb==='connected':fw.on;
+  const ready=live.on?!!d?.phone:fw.conn,linked=live.on?!!d?.linked:fw.conn,bt=ready?'on':linked?'mid':'off';
+  const m=live.on?d&&live.media:ready?{title:TRACKS[phone.track],artist:'',playing:+phone.playing,volume:String(phone.volume/16),state:'ready'}:null;
+  const song=m?.title?m.title+(m.artist?', '+m.artist:''):'',vol=m&&m.volume!==''?`${Math.round(m.volume*16)} / 16`:'';
+  return{
+    dev:{pc:live.on?(live.usb==='off'?['off','emulator zatrzymany']:['on','emulator na żywo']):['on','symulacja'],
+      pad:!usb?['off',live.on?'niepodłączony':'wyłączony']:upd?['on','tryb aktualizacji']:live.on&&!d?['off',live.data?'brak odpowiedzi':'łączenie']:['on',ready?'steruje telefonem':'szuka telefonu'],
+      phone:ready&&call.state==='ringing'?['on','ktoś dzwoni']:ready?['on',m?.title?(m.playing?'odtwarza':'pauza'):'połączony']:linked?['mid','łączy się']:['off',upd?'odłączony na czas aktualizacji':!live.on&&!phone.near?'poza zasięgiem':!live.on&&!phone.paired?'niesparowany':'niepołączony'],
+      mod:dummy.on?['on','atrapa, '+(dummy.key?'KEY1 '+dummy.key:'czeka')]:['off','atrapa, brak 5 V'],
+      radio:dummy.on?['on','atrapa, '+`głośność ${dummy.vol}`]:['off','atrapa, wyłączone']},
+    lane:{state:[usb?(live.on&&!liveOk()?'mid':'on'):'off',usb?(live.on?`${live.rate} odczytów/s`:'symulacja'):'brak'],
+      ask:[usb?'on':'off',usb?'5 V':'brak'],ota:[upd?'mid':'off',upd?'czeka na plik':'nieaktywna'],
+      cmd:[bt,ready?(modFound()?'muzyka':'muzyka i głośność'):linked?'łączenie':'brak'],
+      media:[ready?(!m||m.state==='setup'?'mid':m.state==='ready'?'on':'off'):'off',ready?(vol?'głośność '+vol:m?.state==='ready'?'gotowe':'odczytuję'):'brak'],
+      link:!padOn()?['off','brak']:modFound()?['on','moduł wykryty']:modFound()===null?['mid','szukam modułu']:['off','moduł niewykryty'],
+      key1:dummy.on?['on',dummy.key||'przerwa']:['off','brak'],v5:dummy.on?['on','5 V']:['off','brak'],
+      car:carOn()?['on','koncepcja']:['off','rozłączone'],touch:carOn()?['on','koncepcja']:['off','rozłączone']},
+    song,vol,playing:m?.playing
+  };
+}
+function netDraw(){
+  const box=$('net').getBoundingClientRect();if(!box.width)return;
+  const tall=box.width/box.height<.95,W=tall?390:1000,H=tall?740:580,w=tall?136:200,h=tall?116:170;netAt={tall};
+  $('net').setAttribute('viewBox',`0 0 ${W} ${H}`);
+  for(const [id,d] of Object.entries(DEVS)){const [c,l]=tall?d.tall:d.at;netAt[id]=tall?{x:w/2+8+c*238,y:66+l*226}:{x:w/2+20+c*380,y:h/2+20+l*310};}
+  let o='';
+  for(const [id,l] of Object.entries(LANES)){
+    const a=netAt[l.from],b=netAt[l.to],up=a.x===b.x,dir=up?Math.sign(b.y-a.y):Math.sign(b.x-a.x),off=l.slot*(up?(tall?64:44):tall?56:60);
+    const p=up?{x1:a.x+off,y1:a.y+dir*(h/2+6),x2:b.x+off,y2:b.y-dir*(h/2+6)}:{x1:a.x+dir*(w/2+6),y1:a.y+off,x2:b.x-dir*(w/2+6),y2:b.y+off};
+    netAt[id]=p;
+    const head=up?`M${p.x2} ${p.y2}l-6 ${-dir*12}h12Z`:`M${p.x2} ${p.y2}l${-dir*12}-6v12Z`,mx=(p.x1+p.x2)/2,my=(p.y1+p.y2)/2;
+    const left=up&&!tall&&l.slot<0,tx=up?mx+(left?-12:tall?7:12):mx,an=up?(left?'end':'start'):'middle';
+    o+=`<g class="lane" data-net="${id}" tabindex="0" role="button" aria-label="${esc(l.name)}"><path d="M${p.x1} ${p.y1}L${p.x2} ${p.y2}" stroke="transparent" stroke-width="40"/><path class="l" d="M${p.x1} ${p.y1}L${up?p.x2:p.x2-dir*10} ${up?p.y2-dir*10:p.y2}"/><path class="a" d="${head}"/>
+      <text x="${tx}" y="${up?my-(tall?-4:3):my-8}" text-anchor="${an}">${tall?l.short:l.name}</text>${tall?'':`<text class="s" x="${tx}" y="${up?my+15:my+18}" text-anchor="${an}"></text>`}</g>`;
+  }
+  for(const [id,d] of Object.entries(DEVS)){const c=netAt[id];
+    o+=`<g class="dev" data-net="${id}" tabindex="0" role="button" aria-label="${d.name}" transform="translate(${c.x} ${c.y})"><rect class="card" x="${-w/2}" y="${-h/2}" width="${w}" height="${h}" rx="12"/><path class="ico" transform="translate(0 ${tall?-22:-30})${tall?' scale(.75)':''}" d="${d.icon}"/>
+      <text class="dname" y="${tall?23:33}">${d.name}</text><text class="dsub" y="${tall?42:55}"></text></g>`;}
+  $('net').innerHTML=o+'<g id="pkts"></g>';netUpdate();
+}
+function netUpdate(){
+  $('kto').textContent=knobTarget();
+  $('rvol').textContent=!dummy.on?'wyłączone':`${dummy.vol} / ${dummy.max}`;
+  if(view==='mod'){modUpdate();return;}
+  if(view!=='net'||!netAt.pc)return;const s=netState();
+  for(const g of $('net').querySelectorAll('[data-net]')){
+    const id=g.dataset.net,[st,txt]=s.dev[id]||s.lane[id],t=g.querySelector('.dsub,.s');
+    g.setAttribute('class',(DEVS[id]?'dev '+(DEVS[id].dummy?'dummy ':''):LANES[id].concept?'lane concept ':'lane ')+st+(netSel===id?' sel':''));
+    if(t){const v=netAt.tall&&txt.length>20?txt.slice(0,19)+'…':txt;if(t.textContent!==v)t.textContent=v;}
+  }
+  netInspect(s);
+}
+let netHtml='';
+function netInspect(s=netState()){
+  const d=DEVS[netSel],l=LANES[netSel];let h;
+  const row=(a,b)=>b?`<dt>${a}</dt><dd class="num">${esc(b)}</dd>`:'';
+  if(d)h=`<h2>${d.name}</h2><p>${d.info}</p><dl>${row('Stan',s.dev[netSel][1])}${netSel==='phone'?row('Utwór',s.song)+row('Głośność',s.vol)+row('Połączenie',CALLS[call.state]||''):''}${netSel==='mod'?row('Ostatni opór',dummy.last):''}${netSel==='radio'?row('CarPlay',carOn()?'połączony (koncepcja)':'rozłączony (koncepcja)')+(carOn()?row('Na ekranie',s.song):''):''}${netSel==='pad'?row('Gałka steruje',knobTarget())+row('Wersja',live.on?live.fw:''):''}</dl>${netSel==='phone'&&!live.on?`<div class="acts"><button data-dummy="${call.state==='ringing'?'answer':'ring'}">${call.state==='ringing'?'Odbierz':'Zadzwoń na iPhone\'a'}</button></div>`:''}${d.dummy?`<div class="acts">${Object.entries(RKEYS).map(([k,n])=>`<button data-dummy="${k}">${n[0].toUpperCase()+n.slice(1)}</button>`).join('')}<button data-dummy="power">${dummy.on?'Wyłącz radio':'Włącz radio'}</button>${netSel==='radio'?`<button data-dummy="car"${dummy.on?'':' disabled'}>${dummy.car?'Rozłącz CarPlay':'Połącz CarPlay'}</button>`:''}</div>`:''}`;
+  else if(l)h=`<h2>${l.name}</h2><p>${l.info}</p><dl>${row('Od',DEVS[l.from].name)}${row('Do',DEVS[l.to].name)}${row('Droga',l.via)}${row('Stan',s.lane[netSel][1])}${netSel==='cmd'?row('Ostatnio',netLast.cmd):netSel==='key1'?row('Ostatnio',dummy.last):''}</dl>`;
+  else h=`<h2>Zaznaczenie</h2><p class="muted">Kliknij urządzenie lub połączenie, żeby zobaczyć szczegóły.</p>`;
+  if(h!==netHtml||!$('insp').dataset.net){const f=document.activeElement?.dataset?.dummy;$('insp').innerHTML=netHtml=h;$('insp').dataset.net='1';if(f)$('insp').querySelector(`[data-dummy=${f}]`)?.focus();}
+}
+const netBusy={};
+function packet(id,text,wait=0){
+  const p=netAt[id],now=performance.now();
+  if(view!=='net'||!p||now-(netBusy[id]||-1e9)<140||matchMedia('(prefers-reduced-motion:reduce)').matches)return;netBusy[id]=now;
+  const g=document.createElementNS(NS,'g'),c=document.createElementNS(NS,'circle');g.setAttribute('class','pkt');c.setAttribute('r',8);
+  const t=document.createElementNS(NS,'title');t.textContent=text;g.append(c,t);g.style.opacity=0;$('pkts').append(g);
+  const at=(x,y,o)=>({transform:`translate(${x}px,${y}px)`,opacity:o});
+  g.animate([at(p.x1,p.y1,1),at(p.x2,p.y2,1)],{duration:750,delay:wait,easing:'ease-in-out'}).onfinish=()=>g.remove();
+}
+
+/* ---------- Okablowanie modułu radia, wariant KEY1 = 3,3 V (docs/radio-module.md) ---------- */
+const MODTIP='Projekt przy założeniu, że KEY1 ma 3,3 V. Kliknij część lub przewód, żeby zobaczyć szczegóły.';
+const MPARTS={
+  xiao:{name:'XIAO nRF52840',info:'Mózg modułu. Odbiera głośność z keypada przez Bluetooth i ustawia potencjometr. Przygaszone piny zostają wolne.'},
+  pot:{name:'Potencjometr DFR0520',info:'Układ MCP42100, 2 × 100 kΩ. Używamy tylko pierwszej połówki. Zasilanie z 3V3, nie z 5 V. Prąd na KEY1 najwyżej 1 mA.'},
+  radio:{name:'Radio Q8MAX',info:'Przez USB daje 5 V i masę, a na KEY1 mierzy opór do masy. Położenie i kolory przewodów sprawdź na swojej wtyczce.'},
+  c100:{name:'Kondensator 100 nF',info:'Filtruje zasilanie potencjometru. Umieść go tuż przy VCC i GND potencjometru. Biegunowość bez znaczenia.'}
+};
+const MWIRES={
+  usb:{name:'Kabel USB',from:'Radio USB',to:'XIAO USB-C (5 V i masa)',c:'#a01818',d:'M690 70H180V140',info:'Zasila cały moduł i łączy jego masę z masą radia. Głośność nie idzie tym kablem. Przy gnieździe USB-C nie trzeba diody.'},
+  gnd:{name:'Wspólna masa',from:'XIAO GND',to:'Potencjometr GND, PW0 i PB0, kondensator',c:'var(--gnd)',d:'M270 228H360V160H650V300H710V600H450V540H480M670 404H710M670 438H710',info:'Z masą radia łączy ją kabel USB. Bez tego radio nie odczyta oporu.'},
+  v3:{name:'3,3 V',from:'XIAO 3V3',to:'Potencjometr VCC',c:'var(--v3)',d:'M270 266H430V370H480',info:'Napięcie KEY1 nie może być wyraźnie wyższe niż to zasilanie.'},
+  si:{name:'Dane (SI)',from:'XIAO D10',to:'Potencjometr SI',c:'#2f74d0',d:'M270 304H405V404H480',info:'Tędy XIAO wysyła ustawienie oporu.'},
+  sck:{name:'Zegar (SCK)',from:'XIAO D8',to:'Potencjometr SCK',c:'#1c9bb0',d:'M270 380H380V438H480',info:'Odmierza kolejne bity danych.'},
+  cs:{name:'Wybór układu (CS)',from:'XIAO D3',to:'Potencjometr CS',c:'#d8762a',d:'M90 304H50V505H355V472H480',info:'Zaznacza początek i koniec polecenia.'},
+  key1:{name:'KEY1',from:'Radio KEY1',to:'Potencjometr PA0',c:'#8a4fd0',d:'M735 260V370H670',info:'Podłącz wyłącznie do PA0, nigdy do pinu XIAO. Tylko PA0 potrafi się całkiem odłączyć.'}
+};
+let modSel=null,modHtml='';
+// Napięcie KEY1 obliczone dla założonych 3,3 V i 10 kΩ wewnątrz radia. Oba trzeba zmierzyć.
+const KOHM={volup:4.9,voldown:15};
+const key1V=()=>{const k=Object.keys(ROHMS).find(n=>ROHMS[n]===dummy.key);return !dummy.on?'0 V':(k?3.3*KOHM[k]/(KOHM[k]+10):3.3).toFixed(1).replace('.',',')+' V';};
+function modDraw(){
+  const pins=(ids,x,y,step,right,used)=>ids.map((n,i)=>{const c=y+i*step;return`<g class="${used.includes(n)?'':'nc'}"><text class="pinlbl" x="${x+(right?-13:13)}" y="${c+4}" text-anchor="${right?'end':'start'}">${n}</text><circle class="pin" cx="${x}" cy="${c}" r="6"/></g>`;}).join('');
+  const box=(id,inner)=>`<g data-mod="${id}" tabindex="0" role="button" aria-label="${esc(MPARTS[id].name)}">${inner}</g>`;
+  let h='';
+  for(const [id,w] of Object.entries(MWIRES))h+=`<g data-mod="${id}" tabindex="0" role="button" aria-label="Przewód: ${esc(w.name)}"><path d="${w.d}" fill="none" stroke="transparent" stroke-width="16"/><path class="w" d="${w.d}" stroke="${w.c}"/></g>`;
+  h+=[[430,160,'var(--gnd)'],[430,266,'var(--v3)'],[710,404,'var(--gnd)'],[710,438,'var(--gnd)']].map(([x,y,c])=>`<circle cx="${x}" cy="${y}" r="6" fill="${c}" pointer-events="none"/>`).join('');
+  h+=box('xiao',`<rect class="pcb" x="90" y="150" width="180" height="300" rx="14"/><rect class="shield" x="151" y="140" width="58" height="32" rx="5"/><rect class="shield" x="139" y="250" width="82" height="100" rx="4"/><text x="180" y="295" text-anchor="middle" font-size="14" font-weight="650" fill="#1c2623">XIAO</text><text x="180" y="314" text-anchor="middle" font-size="12" fill="#1c2623">nRF52840</text>`
+    +pins(['D0','D1','D2','D3','D4','D5','D6'],90,190,38,0,['D3'])+pins(['5V','GND','3V3','D10','D9','D8','D7'],270,190,38,1,['GND','3V3','D10','D8']));
+  h+=box('pot',`<rect class="pcb" x="480" y="335" width="190" height="240" rx="10"/><rect x="545" y="405" width="60" height="100" rx="4" fill="#0c1210"/><text x="575" y="460" text-anchor="middle" font-size="11" fill="#e8efec">MCP42100</text>`
+    +pins(['VCC','SI','SCK','CS','SO','GND'],480,370,34,0,['VCC','SI','SCK','CS','GND'])+pins(['PA0','PW0','PB0','PA1','PW1','PB1'],670,370,34,1,['PA0','PW0','PB0'])
+    +`<text class="lbl" x="560" y="325">DFR0520, <tspan id="modR"></tspan></text>`);
+  h+=box('radio',`<rect class="body" x="690" y="30" width="180" height="230" rx="12"/><text class="lbl" x="780" y="130" font-weight="650">Radio Q8MAX</text><text class="sub" x="780" y="154" id="modVol" style="font-size:14px"></text>
+    <text class="sub" x="706" y="75" style="text-anchor:start;font-size:14px">USB</text><text class="sub" x="735" y="244" style="font-size:14px">KEY1</text><circle class="pin" cx="690" cy="70" r="6"/><circle class="pin" cx="735" cy="260" r="6"/>`);
+  h+=box('c100',`<rect x="405" y="168" width="50" height="90" fill="transparent"/><path class="lead" d="M430 160V206M430 218V266"/><path d="M414 206H446M414 218H446" stroke="var(--ink)" stroke-width="5"/><text class="lbl" x="454" y="217" style="text-anchor:start">100 nF</text>`);
+  h+=`<text class="lbl" x="748" y="325" style="text-anchor:start" id="modV"></text><text class="lbl" x="590" y="624">Wspólna masa (GND)</text><text class="lbl" x="440" y="58">Kabel USB: 5 V i masa</text>`;
+  $('modw').innerHTML=h;modUpdate();
+}
+function modUpdate(){
+  if(!$('modR'))return;
+  $('modR').textContent=!dummy.on?'bez zasilania':dummy.key||'odłączony';$('modV').textContent='KEY1: '+key1V();
+  $('modVol').textContent=dummy.on?`głośność ${dummy.vol}`:'wyłączone';
+  for(const g of $('modw').querySelectorAll('[data-mod]')){g.classList.toggle('sel',g.dataset.mod===modSel);if(g.dataset.mod==='key1')g.querySelector('.w').classList.toggle('hot',!!dummy.key);}
+  modInspect();
+}
+function modInspect(){
+  const p=MPARTS[modSel],w=MWIRES[modSel],row=(a,b)=>`<dt>${a}</dt><dd class="num">${esc(b)}</dd>`;
+  let h=p?`<h2>${p.name}</h2><p>${p.info}</p>`:w?`<h2>${w.name}</h2><p>${w.info}</p><dl>${row('Od',w.from)}${row('Do',w.to)}</dl>`:
+    `<h2>Połączenia modułu</h2><dl>${Object.values(MWIRES).map(x=>row(x.from,x.to)).join('')}</dl>`;
+  h+=`<h2>Próba głośności</h2><dl>${row('Ostatni opór',dummy.last||'brak')}${row('KEY1 teraz',key1V())}</dl><div class="acts"><button data-dummy="volup">Głośniej</button><button data-dummy="voldown">Ciszej</button><button data-dummy="power">${dummy.on?'Wyłącz radio':'Włącz radio'}</button></div>
+    <p class="muted">Projekt, nie pomiar. Założone: KEY1 = 3,3 V i 10 kΩ wewnątrz radia. Jeśli zmierzysz więcej niż 3,3 V, nie podłączaj tego układu.</p>`;
+  if(h===modHtml&&$('insp').dataset.net==='mod')return;
+  const f=document.activeElement?.dataset?.dummy;$('insp').innerHTML=modHtml=h;$('insp').dataset.net='mod';if(f)$('insp').querySelector(`[data-dummy=${f}]`)?.focus();
+}
+function modPick(e){modSel=e.target.closest('[data-mod]')?.dataset.mod||null;modUpdate();}
+$('modw').addEventListener('click',modPick);
+$('modw').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();modPick(e);}});
+
+function setView(v){
+  view=v;document.body.classList.toggle('net',v!=='wires');document.body.classList.toggle('modw',v==='mod');
+  for(const [b,n] of [['bNet','net'],['bWires','wires'],['bMod','mod']])$(b).setAttribute('aria-pressed',v===n);
+  $('bFit').hidden=v!=='wires';from=null;delete $('insp').dataset.net;
+  if(v==='net')netDraw();else if(v==='mod')modDraw();else{fit();draw();}inspect();showTip();
+}
+$('insp').addEventListener('click',e=>{const a=e.target.dataset.dummy;if(a)dummyAct(a);});
+$('bNet').onclick=()=>setView('net');$('bWires').onclick=()=>setView('wires');$('bMod').onclick=()=>setView('mod');
+$('net').addEventListener('click',e=>{netSel=e.target.closest('[data-net]')?.dataset.net||null;netUpdate();});
+$('net').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();netSel=e.target.closest('[data-net]')?.dataset.net||null;netUpdate();}});
+setInterval(()=>{live.rate=live.frames;live.frames=0;},1000);
+
+/* ---------- Widok i wskaźnik ---------- */
+let vb={x:0,y:0,w:1100,h:900};
+const setVb=()=>svg.setAttribute('viewBox',`${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+function fit(){
+  let a=1e9,b=1e9,c=-1e9,d=-1e9;
+  for(const p of doc.parts){const t=TYPES[p.type],r=p.rot%180?[(t.w-t.h)/2,(t.h-t.w)/2]:[0,0];a=Math.min(a,p.x+r[0]);b=Math.min(b,p.y+r[1]);c=Math.max(c,p.x+t.w-r[0]);d=Math.max(d,p.y+t.h-r[1]);}
+  for(const w of doc.wires)for(const [x,y] of w.via){a=Math.min(a,x);b=Math.min(b,y);c=Math.max(c,x);d=Math.max(d,y);}
+  const box=svg.getBoundingClientRect(),W=c-a+70,H=d-b+170,k=Math.max(W/box.width,H/box.height);
+  vb={w:box.width*k,h:box.height*k};vb.x=(a+c)/2-vb.w/2;vb.y=(b+d)/2-vb.h/2+35;setVb();
+}
+const pt=e=>{const r=svg.getBoundingClientRect();return{x:vb.x+(e.clientX-r.left)/r.width*vb.w,y:vb.y+(e.clientY-r.top)/r.height*vb.h};};
+const letGo=new Set();
+// Puszczenie działa dopiero po klatce, w której keypad zdążył odczytać wciśnięcie.
+function press(id,on){
+  if(!on){if(down.has(id)){letGo.add(id);requestAnimationFrame(()=>requestAnimationFrame(()=>{if(letGo.delete(id))setKey(id,false);}));}return;}
+  letGo.delete(id);setKey(id,true);
+}
+function setKey(id,on){if(on===down.has(id))return;on?down.add(id):down.delete(id);svg.querySelector(`[data-part="${CSS.escape(id)}"]`)?.classList.toggle('down',on);}
+function setKnob(v){doc.knob=Math.max(0,Math.min(1,v));turn();save();}
+svg.addEventListener('pointerdown',e=>{
+  if(e.button)return;
+  const d=e.target.dataset,p=pt(e);svg.setPointerCapture(e.pointerId);
+  if(live.on){
+    const g=e.target.closest('[data-part]');sel=d.wire!=null?{wire:+d.wire}:g?{part:g.dataset.part}:null;draw();inspect();
+    if(d.key||d.knob)hint('Ten widok tylko pokazuje. Użyj przycisków i gałki na prawdziwym keypadzie.');
+    drag={kind:'pan',x:e.clientX,y:e.clientY,vx:vb.x,vy:vb.y};return;
+  }
+  if(d.pin){
+    if(from&&from!==d.pin){const a=from;from=null;connect(a,d.pin);draw();drag=null;return;}
+    drag={kind:'wire',pin:d.pin,again:from===d.pin};from=d.pin;draw();return;
+  }
+  if(from){from=null;draw();}
+  if(d.key){press(d.key,true);drag={kind:'key',id:d.key};return;}
+  if(d.knob){const q=part(d.knob);drag={kind:'knob',cx:q.x+65,cy:q.y+58,last:Math.atan2(p.y-q.y-58,p.x-q.x-65)*180/Math.PI};return;}
+  if(d.wire!=null){sel={wire:+d.wire};draw();inspect();drag={kind:'bend',i:+d.wire,p,snap:JSON.stringify(doc)};return;}
+  const g=e.target.closest('[data-part]');
+  if(g){const q=part(g.dataset.part);sel={part:q.id};draw();inspect();drag={kind:'part',q,ox:p.x-q.x,oy:p.y-q.y,p,snap:JSON.stringify(doc)};return;}
+  if(sel){sel=null;draw();inspect();}
+  drag={kind:'pan',x:e.clientX,y:e.clientY,vx:vb.x,vy:vb.y};
+});
+svg.addEventListener('pointermove',e=>{
+  const p=pt(e);
+  if(from){const a=pinPos(from);$('ghost')?.setAttribute('d',`M${a.x} ${a.y}L${p.x} ${p.y}`);}
+  if(!drag)return;
+  if(drag.kind==='pan'){const r=svg.getBoundingClientRect();vb.x=drag.vx-(e.clientX-drag.x)/r.width*vb.w;vb.y=drag.vy-(e.clientY-drag.y)/r.height*vb.h;setVb();}
+  if(drag.kind==='knob'){
+    const a=Math.atan2(p.y-drag.cy,p.x-drag.cx)*180/Math.PI;
+    if(drag.last!==null){let s=a-drag.last;if(s>180)s-=360;if(s<-180)s+=360;setKnob(doc.knob+s/270);}
+    drag.last=a;
+  }
+  if(drag.kind==='part'||drag.kind==='bend'){
+    if(!drag.moved&&Math.hypot(p.x-drag.p.x,p.y-drag.p.y)<5)return;
+    if(!drag.moved){drag.moved=true;undo.push(drag.snap);}
+    if(drag.kind==='part'){shift(drag.q,Math.round((p.x-drag.ox)/10)*10,Math.round((p.y-drag.oy)/10)*10);}
+    else{const w=doc.wires[drag.i],a=pinPos(w.a),b=pinPos(w.b);
+      w.via=a.dy&&b.dy?[[a.x,p.y],[b.x,p.y]]:a.dx&&b.dx?[[p.x,a.y],[p.x,b.y]]:a.dx?[[p.x,a.y],[p.x,p.y],[b.x,p.y]]:[[a.x,p.y],[p.x,p.y],[p.x,b.y]];}
+    draw();
+  }
+});
+function release(e){
+  if(!drag)return;const g=drag;drag=null;
+  if(g.kind==='key')press(g.id,false);
+  if(g.kind==='wire'&&e.type==='pointerup'){
+    const to=document.elementFromPoint(e.clientX,e.clientY)?.dataset?.pin;
+    if(to&&to!==g.pin){from=null;connect(g.pin,to);draw();}
+    else if(!to||g.again){from=null;draw();}
+    else hint('Teraz kliknij drugi pin. Esc anuluje.');
+  }
+  if(g.moved)changed();
+}
+svg.addEventListener('pointerup',release);svg.addEventListener('pointercancel',release);
+svg.addEventListener('wheel',e=>{
+  e.preventDefault();
+  if(e.target.dataset.knob&&!live.on){setKnob(doc.knob+(e.deltaY<0?.03:-.03));return;}
+  const p=pt(e),k=Math.max(300/vb.w,Math.min(6000/vb.w,Math.exp(e.deltaY*.0012)));
+  vb={x:p.x-(p.x-vb.x)*k,y:p.y-(p.y-vb.y)*k,w:vb.w*k,h:vb.h*k};setVb();
+},{passive:false});
+const keyFor=k=>doc.parts.find(p=>p.type==='key'&&p.label===k);
+const held=new Map();
+addEventListener('keydown',e=>{
+  if(e.repeat&&held.has(e.code)){e.preventDefault();return;}
+  if(live.on)return;
+  const d=e.target.dataset||{};
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'&&view==='wires'){e.preventDefault();$('bUndo').click();return;}
+  if(e.ctrlKey||e.metaKey||e.altKey)return;
+  const k=(e.key===' '||e.key==='Enter')&&d.key?part(d.key):keyFor(e.key);
+  if(k){e.preventDefault();held.set(e.code,k.id);press(k.id,true);return;}
+  if(d.knob&&/^Arrow/.test(e.key)){e.preventDefault();setKnob(doc.knob+(e.key==='ArrowRight'||e.key==='ArrowUp'?.03:-.03));return;}
+  if(view!=='wires')return;
+  if(e.key==='Delete'||e.key==='Backspace')remove();
+  if(e.key==='Escape'){from=null;sel=null;draw();inspect();}
+  if(e.key.toLowerCase()==='r')$('bRot').click();
+});
+addEventListener('keyup',e=>{const id=held.get(e.code);if(id){held.delete(e.code);press(id,false);}});
+addEventListener('blur',()=>{if(live.on)return;held.clear();[...down].forEach(id=>press(id,false));});
+new ResizeObserver(()=>{if(view==='net')netDraw();else if(view==='wires')fit();}).observe($('stage'));
+
+/* ---------- Prawdziwy keypad na żywo ---------- */
+const LIVETIP='Widok na żywo z prawdziwego keypada. Przewody pokazują układ wzorcowy, bo keypad nie potrafi ich zbadać.';
+function setLive(on){
+  if(on===live.on)return;
+  if(on&&!location.protocol.startsWith('http')){hint('Prawdziwy keypad działa tylko w Claude Code. Poproś tam: „otwórz emulator”.',true);return;}
+  down.clear();letGo.clear();held.clear();from=null;sel=null;drag=null;clearTimeout(call.timer);call.state='';
+  if(on){
+    live.stash={doc,undo};doc=reference();undo=[];live.on=true;
+    Object.assign(live,{usb:'off',at:-1e9,mode:'',data:null,fw:'',media:null,sync:false,lamps:[0,0,0],seen:[0,0,0]});
+    live.es=new EventSource('/events');
+    live.es.onmessage=e=>onLive(JSON.parse(e.data));
+    live.es.onerror=()=>{if(live.usb!=='off')log('Komputer','Emulator został zatrzymany');live.usb='off';};
+  }else{
+    live.es.close();live.es=null;live.on=false;({doc,undo}=live.stash);live.stash=null;
+  }
+  document.body.classList.toggle('live',on);$('bLive').setAttribute('aria-pressed',on);
+  $('checksT').textContent=on?'Odczyty z keypada':'Sprawdzenie połączeń';
+  if(!on){if(fw.on)boot(performance.now());else if(!fault)power(true);}
+  netLast.cmd='';changed();if(view==='net')netDraw();else if(view==='wires')fit();status();showTip();
+}
+const ERR={target_not_connected:"brak iPhone'a",target_not_configured:'brak sparowanego telefonu',pairing_required:'wymagane parowanie',hid_not_subscribed:"iPhone jeszcze nie jest gotowy",rate_limited:'za szybko po poprzednim poleceniu'};
+function onLive(m){
+  const now=performance.now();
+  if(m.type==='usb'){if(m.state!==live.usb){live.usb=m.state;if(m.state!=='connected'){live.data=null;live.mode='';live.media=null;}
+    log('USB',m.state==='connected'?'Keypad podłączony':'Nie widać keypada na USB');}}
+  else if(m.type==='live'){
+    if(live.mode==='update')log('Keypad','Koniec trybu aktualizacji');
+    m.keys.forEach((k,i)=>{const was=live.data?.keys[i];if(k&&!was){live.seen[i]=now;packet('state','przycisk '+(i+1));}setKey('key'+(i+1),!!k);});
+    if(!m.phone)live.media=null;
+    if(live.data&&live.data.phone!==m.phone)log('Bluetooth',m.phone?'iPhone gotowy do sterowania':'iPhone rozłączony');
+    const fresh=!live.data;live.mode='normal';live.data=m;live.at=now;live.frames++;if(fresh)liveStatus();
+    const k=Math.round(Math.min(1,m.pot/3232)*250)/250;if(Math.abs(k-doc.knob)>.003){doc.knob=k;turn();}
+    return;
+  }
+  else if(m.type==='status'||m.type==='boot'){live.fw=m.firmware;if(m.type==='boot')log('Keypad','Uruchomiono wersję '+m.firmware);}
+  else if(m.type==='media'){const o=live.media;live.media=m;if(carOn()&&o&&(o.title!==m.title||o.playing!==m.playing))packet('car','utwór',750);packet('media',!o||o.title!==m.title?'utwór':o.playing!==m.playing?(m.playing?'gra':'pauza'):o.volume!==m.volume?'głośność':'dane');}
+  else if(m.type==='update_mode'){if(live.mode!=='update')log('Keypad','Tryb aktualizacji');live.mode='update';[1,2,3].forEach(i=>setKey('key'+i,false));}
+  else if(m.type==='knob_sync'){live.sync=m.state==='start';log('Keypad',m.state==='start'?`Ustawiam głośność na poziom gałki (${m.target_level}/16)`:m.state==='done'?`Głośność ustawiona: ${m.level}/16`:'Zlecono ustawienie głośności');}
+  else if(m.type==='sent'){wave();netLast.cmd=NAMES[m.command]||m.command;packet('cmd',netLast.cmd);if(!(live.sync&&m.command.startsWith('vol')))log('Bluetooth',`Do iPhone'a: ${NAMES[m.command]||m.command} (0x${m.usage.toString(16).toUpperCase()})`);}
+  else if(m.type==='error'&&!['line_too_long','unknown_command'].includes(m.error))log('Keypad','Odrzucone: '+(ERR[m.error]||m.error));
+  else if(m.type==='call'){if(!(m.state==='ended'&&call.state==='declined'))callState(m.state,m.state==='declined'||m.state==='decline_failed'?'Keypad':'iPhone');}
+  else if(m.type==='calls_setup')log('Bluetooth',m.state==='ready'?'Keypad widzi połączenia przychodzące':'Keypad nie widzi połączeń: na iPhonie zezwól mu na powiadomienia systemowe');
+  else if(m.type==='phones_reset')log('Keypad',m.ok?'Usunięto zapamiętane telefony':'Nie udało się usunąć telefonów');
+  liveStatus();
+}
+function liveFrame(now){
+  const ok=liveOk(),blink=Math.floor(now/300)%2,k=Math.min(1,(now-lastFrame)/45);
+  live.lamps=live.lamps.map((v,i)=>{const t=!ok?0:live.mode==='update'?((i===1)!==!!blink?1:0):Math.max(0,live.data?.lamps[i]??0)/255;return Math.abs(t-v)<.004?t:v+(t-v)*k;});
+}
+function liveStatus(){
+  netUpdate();
+  const ok=liveOk(),d=ok&&live.mode==='normal'?live.data:null,m=d&&live.media,now=performance.now();
+  $('mode').textContent=live.usb==='off'?'Emulator nie działa. Poproś Claude Code o otwarcie.':live.usb!=='connected'?'Podłącz keypad kablem USB':!ok?(live.data?'Keypad na USB nie odpowiada':'Łączę się z keypadem…'):
+    !d&&live.mode!=='update'?'Czekam na dane z keypada':live.mode==='update'?'Tryb aktualizacji. Wciśnij pauzę, aby wyjść.':d.phone?'Połączony z telefonem':d.linked?'Telefon się łączy':'Szuka telefonu';
+  $('phone').textContent=!d?'–':d.phone?'połączony':d.linked?'łączy się':'niepołączony';
+  $('track').textContent=!m?'–':[m.title,m.artist].filter(Boolean).join(', ')||(m.state==='setup'?'odczytuję…':'brak danych')||'';
+  if(m&&m.playing>=0&&m.title)$('track').textContent+=m.playing?' (gra)':' (pauza)';
+  const v=m&&m.volume!==''?parseFloat(m.volume):NaN;
+  $('volT').textContent=Number.isFinite(v)?Math.round(v*16)+' / 16':d?'iPhone nie podaje':'–';
+  $('vol').firstElementChild.style.width=(Number.isFinite(v)?v*100:0)+'%';$('bPair').hidden=true;
+  const rows=!d?[]:[...['cofanie','pauza','następny'].map((n,i)=>[`Przycisk ${i+1}, ${n}`,d.keys[i]?'wciśnięty':live.seen[i]?`puszczony, ostatnio ${Math.round((now-live.seen[i])/1000)} s temu`:'puszczony']),
+    ...[0,1,2].map(i=>[`Lampka ${i+1}`,`jasność ${Math.round(Math.max(0,d.lamps[i])/2.55)}%`]),
+    ['Gałka',`poziom ${d.level} z 16, odczyt ${d.pot}`],['Oprogramowanie',live.fw||'–'],['Działa od',up(d.uptime_ms)]];
+  $('checks').innerHTML=rows.length?`<dl>${rows.map(([a,b])=>`<dt>${esc(a)}</dt><dd class="num">${esc(b)}</dd>`).join('')}</dl>`:'<li class="muted" style="display:block">Brak odczytów.</li>';
+}
+const up=ms=>{const s=Math.floor(ms/1000);return s<60?s+' s':s<3600?Math.floor(s/60)+' min':Math.floor(s/3600)+' h '+Math.floor(s%3600/60)+' min';};
+$('bLive').onclick=()=>setLive(!live.on);
+
+changed();fit();showTip();if(location.protocol.startsWith('http'))setLive(true);else if(!fault)power(true);status();requestAnimationFrame(frame);
+</script>
+</body>
+</html>

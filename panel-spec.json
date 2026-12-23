@@ -1,0 +1,96 @@
+{
+  "stage": "soldered_mapping_assigned_pending_iphone_effect_test",
+  "board": "Seeed Studio XIAO ESP32-C6",
+  "firmware_version": "1.7.0",
+  "compiled_pin_config": "firmware/IPhoneRemote/PanelConfig.h",
+  "pin_map_confirmed": true,
+  "physical_gpio_enabled": true,
+  "automatic_panel_to_media_mapping_enabled": true,
+  "components": {
+    "mechanical_switches": {
+      "count": 3,
+      "type": "dry_contact_type_pending_confirmation",
+      "functions": [
+        "next",
+        "play_pause",
+        "previous"
+      ],
+      "gpio_pins": [
+        1,
+        2,
+        21
+      ],
+      "xiao_labels": [
+        "D1",
+        "D2",
+        "D3"
+      ],
+      "active_low": true
+    },
+    "white_led_lamps": {
+      "count": 3,
+      "voltage_and_current": "not_yet_confirmed",
+      "gpio_control_pins": [
+        22,
+        23,
+        19
+      ],
+      "xiao_labels": [
+        "D4",
+        "D5",
+        "D8"
+      ],
+      "driver_circuit": "direct_GPIO_with_series_resistor",
+      "operate_together": true,
+      "requested_behavior": {
+        "normal": "steady_on",
+        "incoming_phone_call": "blink_together",
+        "brightness": "fixed_no_dimming",
+        "implementation_status": "requirements_recorded_not_implemented_in_1.3.1",
+        "incoming_call_detection": "not_yet_implemented"
+      },
+      "color": "white_only",
+      "output_mode": "digital_on_off",
+      "supply": "XIAO_3V3_only",
+      "series_resistor_ohms": 33,
+      "installed": false,
+      "key_backlight": {
+        "LED1_D4": "previous (SW3)",
+        "LED2_D5": "play_pause (SW2)",
+        "LED3_D8": "next (SW1) - assumed"
+      },
+      "press_feedback": "flicker 600 ms (60 ms half-period) on key press, then steady"
+    },
+    "potentiometer": {
+      "marking": "B100K",
+      "nominal_ohms": 100000,
+      "assumed_taper": "linear_pending_part_confirmation",
+      "adc_gpio": 0,
+      "xiao_label": "D0/A0",
+      "requested_media_function": "iPhone_volume",
+      "automatic_media_mapping_implemented": true,
+      "supply": "XIAO_3V3",
+      "series_signal_resistor_ohms": 1000,
+      "adc_bypass_capacitor_farads": 1e-07,
+      "measured_adc_range": [
+        0,
+        3232
+      ],
+      "firmware_full_scale_adc": 3200,
+      "direction": "inverted_in_firmware: right=quieter,left=louder (raw left=0)",
+      "steps": 16,
+      "sync_rule": "knob position is truth: on phone ready or knobsync command, send 16x voldown then knob_level x volup (150 ms/step), then relative"
+    }
+  },
+  "signal_processing": {
+    "switch_debounce_ms": 30,
+    "nominal_sample_ms": 5,
+    "adc_bits": 12,
+    "adc_filter_samples": 8,
+    "adc_event_deadband": 32
+  },
+  "usb_updates": true,
+  "physical_components_tested": false,
+  "wiring_document": "docs/xiao-pinout.md",
+  "supply_policy": "all_panel_components_on_XIAO_3V3"
+}
