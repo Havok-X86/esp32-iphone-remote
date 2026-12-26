@@ -1,5 +1,7 @@
 # ESP32-C6 — sterownik BLE iPhone + Q8MAX
 
+![Keypad z trzema klawiszami i gałką, nad nim moduł radia na płytce uniwersalnej](docs/images/keypad-i-modul.jpg)
+
 ## Emulator połączeń
 
 Tylko do użycia z Claude Code: poproś „otwórz emulator”. Claude uruchamia go z `.claude/launch.json` w swoim panelu przeglądarki.
