@@ -164,3 +164,7 @@ macOS może utrzymywać systemowe połączenie HID do czasu zakończenia procedu
 ## Czego nie ma w repozytorium
 
 Celowo pominięte (`.gitignore`): klucz podpisujący aktualizacje (`keys/`), kopie zapasowe płytki (`backups/`), konfiguracja i zapisy testów z adresami Bluetooth (`device-config.json`, `*-test.json`) oraz pobierane narzędzia (`toolchain/`, `hardware/`, `downloads/`, `.venv/`). Po samym sklonowaniu testy na komputerze i emulator wymagają pakietów z `requirements.txt`, a kompilacja także Arduino-ESP32 4.0.0. Bez oryginalnego klucza `build.py` przerwie pracę: trzeba przywrócić `keys/update-signing-key.pem` z własnej kopii.
+
+## Licencja
+
+Projekt jest na licencji [MIT](LICENSE). Wyjątkiem jest biblioteka micro-ecc w `firmware/RadioModule/src/uECC/` (autor: Kenneth MacKay), która ma własną licencję [BSD 2-clause](firmware/RadioModule/src/uECC/LICENSE.txt).
