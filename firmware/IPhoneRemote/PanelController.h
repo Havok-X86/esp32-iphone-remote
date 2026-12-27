@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include "KeyHold.h"
 #include "driver/gpio.h"
 #include "esp_adc/adc_oneshot.h"
 #include "soc/io_mux_reg.h"
@@ -18,7 +19,8 @@ class PanelController {
   const char *hardwareError_="disabled";
   std::array<bool,3> leds_{{true,true,true}};  // steady white backlight by default
   bool callAlert_=false,blinkPhase_=true,knobEnabled_=true;
-  uint8_t pressedMask_=0;
+  uint8_t pressedMask_=0,holdToModule_=0;
+  KeyHold keys_;
   bool pauseHeld_=false,pauseHold_=false;  // SW2 held for kUpdateHoldMs
   uint32_t pauseSince_=0;
   static constexpr uint32_t kUpdateHoldMs=5000;
@@ -31,7 +33,7 @@ class PanelController {
   LampEffects lamps_;
   VolumeGauge gauge_;
   int gaugeLevel_=-1;  // last knob level seen
-  bool connected_=false,phoneReady_=false;
+  bool connected_=false,phoneReady_=false,knobToRadio_=false;
   // Live view for the PC emulator: streams only while the PC keeps asking.
   UsbConsole *live_=nullptr;
   uint32_t liveAsked_=0,liveSent_=0;
@@ -60,9 +62,9 @@ class PanelController {
     if (uint32_t(now-liveAsked_)>=3000) {live_=nullptr;return;}
     liveSent_=now;
     const uint8_t mask=model_.switchMask();  // keys left to right: SW3, SW2, SW1
-    live_->printf("{\"type\":\"live\",\"keys\":[%d,%d,%d],\"lamps\":[%d,%d,%d],\"pot\":%u,\"level\":%d,\"lamp_mode\":\"%s\",\"linked\":%s,\"phone\":%s,\"uptime_ms\":%lu}\n",
+    live_->printf("{\"type\":\"live\",\"keys\":[%d,%d,%d],\"lamps\":[%d,%d,%d],\"pot\":%u,\"level\":%d,\"lamp_mode\":\"%s\",\"linked\":%s,\"phone\":%s,\"module\":%s,\"uptime_ms\":%lu}\n",
       (mask>>2)&1,(mask>>1)&1,mask&1,shown_[0],shown_[1],shown_[2],model_.potFiltered(),knob_.level(),gauge_.active()?"volume":lamps_.name(),
-      connected_?"true":"false",phoneReady_?"true":"false",(unsigned long)now);
+      connected_?"true":"false",phoneReady_?"true":"false",knobToRadio_?"true":"false",(unsigned long)now);
   }
 public:
   explicit PanelController(const PanelPinConfig &pins=kPanelPins):pins_(pins) {}
@@ -101,10 +103,10 @@ public:
     if (command.kind==PanelCommandKind::NotPanel) return false;
     if (command.kind==PanelCommandKind::Error) {out.println("{\"type\":\"error\",\"error\":\"invalid_panel_command\"}");return true;}
     if (command.kind==PanelCommandKind::Sim) {
-      if (!simulation_) model_=PanelModel();
+      if (!simulation_) { model_=PanelModel();keys_.reset(); }
       simulation_=true;simulatedMask_=uint8_t(command.first);simulatedAdc_=command.second;
     } else if (command.kind==PanelCommandKind::SimOff) {
-      simulation_=false;model_=PanelModel();
+      simulation_=false;model_=PanelModel();keys_.reset();
     } else if (command.kind==PanelCommandKind::Call) {
       callAlert_=command.first!=0;blinkPhase_=true;writeAllLeds();
     } else if (command.kind==PanelCommandKind::Knob) {
@@ -127,6 +129,7 @@ public:
   }
   void setConnected(bool connected) { connected_=connected; }
   void setPhoneReady(bool ready) { phoneReady_=ready; }
+  void setKnobToRadio(bool radio) { knobToRadio_=radio; }
   void askLive(UsbConsole &out) { live_=&out;liveAsked_=millis(); }
   bool knobEnabled() const { return knobEnabled_; }
   // Measured on the soldered B100K: full right reads ~3232, not 4095.
@@ -134,6 +137,9 @@ public:
   static uint16_t scaleKnob(uint16_t adc) { const uint32_t v=uint32_t(adc)*4095u/kKnobAdcFull;return uint16_t(4095-(v>4095?4095:v)); } // inverted per user
   // Returns 1-based switch number pressed since last call (lowest first), 0 if none.
   int takePressedSwitch() { for (int i=0;i<3;++i) if (pressedMask_&(1u<<i)) {pressedMask_&=uint8_t(~(1u<<i));return i+1;} return 0; }
+  int takeClick() { return keys_.takeClick(); }
+  int heldSwitch() const { return keys_.held(); }
+  void setHoldToModule(uint8_t mask) { holdToModule_=mask; }  // bit per switch
   // A soft dip of the key backlight = press registered; never disturbs the idle animation.
   void confirmSwitch(int sw) { if (sw<1||sw>3||lamps_.active()) return; gauge_.cancel();const uint8_t led=kSwitchLed[sw-1];const uint32_t now=millis();fadeStart_[led]=now-(fading_[led]?PressFade::restart(now-fadeStart_[led]):0);fading_[led]=true; }
   bool takePauseHold() { const bool held=pauseHold_;pauseHold_=false;return held; }
@@ -172,8 +178,10 @@ public:
       if (event.kind==PanelEventKind::Switch && event.value) {
         pressedMask_|=uint8_t(1u<<event.channel);
       }
+      if (event.kind==PanelEventKind::Switch) keys_.change(event.channel+1,event.value!=0,now);
       out.printf("{\"type\":\"panel_event\",\"source\":\"%s\",\"kind\":\"%s\",\"channel\":%u,\"value\":%u,\"count\":%lu}\n",
         simulation_?"simulation":"gpio",event.kind==PanelEventKind::Switch?"switch":"pot",event.kind==PanelEventKind::Switch?event.channel+1:0,event.value,(unsigned long)eventCount_);
     }
+    keys_.update(now,holdToModule_);
   }
 };

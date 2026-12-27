@@ -7,6 +7,7 @@ class PhoneReset {
   uint32_t since_=0;
 public:
   static constexpr uint32_t windowMs=10000,holdMs=5000;
+  bool done() const { return done_; }
   bool update(bool down,uint32_t uptime) {
     if (done_) return false;
     if (!down) { held_=false;if (uptime>=windowMs) done_=true;return false; }

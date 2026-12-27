@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Update the keypad over Bluetooth LE.
+"""Update the keypad or the radio module over Bluetooth LE.
 
-Hold pause for 5 s (lamps alternate), then run: update_ble.py send
+Keypad: hold pause for 5 s (lamps alternate), then run: update_ble.py send
+Module: only needs power, then run: update_ble.py send --device module
 """
 import argparse
 import asyncio
 import hashlib
+import json
 import os
 from pathlib import Path
 import struct
@@ -20,13 +22,16 @@ PACKAGE = ROOT/'build/keypad/keypad.c6up'
 DEVICES = {'keypad': 1, 'radio_module': 2}
 UUID = '7a1c000{}-5b0e-4c36-9d2f-c6b4e1a0f001'
 SERVICE, CONTROL, DATA, INFO = (UUID.format(i) for i in range(1, 5))
+MODULE_SERVICE = '7a1c0101-5b0e-4c36-9d2f-c6b4e1a0f001'
+MODULE_PACKAGES = {'a': ROOT/'build/module/module-b.c6up', 'b': ROOT/'build/module/module-a.c6up'}  # running slot -> file
 HEADER = struct.Struct('<4sBBHI32s16s')
 HEADER_SIZE = HEADER.size+64
 WINDOW = 12288  # the keypad buffers 24 KB
 READY, PROGRESS, DONE = 1, 2, 3
 ERRORS = {0x80: 'nieprawidłowy plik aktualizacji', 0x81: 'nieprawidłowy podpis', 0x82: 'plik jest dla innej płytki',
           0x83: 'nieprawidłowy rozmiar', 0x84: 'błąd zapisu pamięci', 0x85: 'utracono część danych',
-          0x86: 'suma kontrolna się nie zgadza', 0x87: 'przerwa w przesyłaniu'}
+          0x86: 'suma kontrolna się nie zgadza', 0x87: 'przerwa w przesyłaniu',
+          0x88: 'plik jest dla drugiego miejsca w pamięci modułu'}
 
 class UpdateError(RuntimeError):
     pass
@@ -50,29 +55,31 @@ def ensure_key(header, path=KEY):
     if not header.exists() or header.read_text() != text:
         header.write_text(text)
 
-def package(image, device, version, key):
+def package(image, device, version, key, slot=0):
     encoded = version.encode('ascii')
     if len(encoded) > 15:
         raise ValueError('version too long')
-    header = HEADER.pack(b'C6UP', 1, DEVICES[device], 0, len(image), hashlib.sha256(image).digest(), encoded)
+    header = HEADER.pack(b'C6UP', 1, DEVICES[device], slot, len(image), hashlib.sha256(image).digest(), encoded)
     r, s = decode_dss_signature(key.sign(header, ec.ECDSA(hashes.SHA256())))
     return header+r.to_bytes(32, 'big')+s.to_bytes(32, 'big')+image
 
-async def find(timeout):
+async def find(timeout, module=False):
     from bleak import BleakScanner
-    device = await BleakScanner.find_device_by_filter(lambda d, adv: SERVICE in adv.service_uuids, timeout=timeout)
+    device = await BleakScanner.find_device_by_filter(lambda d, adv: (MODULE_SERVICE if module else SERVICE) in adv.service_uuids, timeout=timeout)
+    if not device and module:
+        raise UpdateError('Nie widzę modułu radia. Sprawdź, czy ma zasilanie i jest blisko.')
     if not device:
         raise UpdateError('Nie widzę keypada w trybie aktualizacji. Przytrzymaj pauzę przez 5 s, aż lampki zaczną migać na przemian.')
     return device
 
-async def info(timeout):
+async def info(timeout, module=False):
     from bleak import BleakClient
-    async with BleakClient(await find(timeout)) as client:
+    async with BleakClient(await find(timeout, module)) as client:
         return bytes(await client.read_gatt_char(INFO)).decode(errors='replace')
 
-async def send(blob, timeout, progress=lambda done, total: None):
+async def send(blob, timeout, progress=lambda done, total: None, module=False):
+    """blob: the file, or None for the module file that fits its free slot."""
     from bleak import BleakClient
-    header, image = blob[:HEADER_SIZE], blob[HEADER_SIZE:]
     messages = asyncio.Queue()
     def on_disconnect(_):
         messages.put_nowait(None)
@@ -80,15 +87,19 @@ async def send(blob, timeout, progress=lambda done, total: None):
         try:
             data = await asyncio.wait_for(messages.get(), limit)
         except asyncio.TimeoutError:
-            raise UpdateError('Keypad nie odpowiada; działa na nim nadal poprzednia wersja.') from None
+            raise UpdateError('Urządzenie nie odpowiada; działa na nim nadal poprzednia wersja.') from None
         if data is None:
-            raise UpdateError('Połączenie zerwane; na keypadzie działa nadal poprzednia wersja.')
+            raise UpdateError('Połączenie zerwane; na urządzeniu działa nadal poprzednia wersja.')
         code, value = struct.unpack('<BI', data)
         if code >= 0x80:
             raise UpdateError(ERRORS.get(code, f'błąd {code}'))
         return code, value
-    async with BleakClient(await find(timeout), disconnected_callback=on_disconnect) as client:
-        print('Połączono:', bytes(await client.read_gatt_char(INFO)).decode(errors='replace'), flush=True)
+    async with BleakClient(await find(timeout, module), disconnected_callback=on_disconnect) as client:
+        text = bytes(await client.read_gatt_char(INFO)).decode(errors='replace')
+        print('Połączono:', text, flush=True)
+        if blob is None:
+            blob = MODULE_PACKAGES[json.loads(text)['slot']].read_bytes()
+        header, image = blob[:HEADER_SIZE], blob[HEADER_SIZE:]
         await client.start_notify(CONTROL, lambda _, data: messages.put_nowait(bytes(data)))
         await client.write_gatt_char(CONTROL, header, response=True)
         code, _ = await reply(10)
@@ -117,12 +128,14 @@ async def send(blob, timeout, progress=lambda done, total: None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('action', choices=['send', 'info'])
-    parser.add_argument('file', nargs='?', type=Path, default=PACKAGE)
+    parser.add_argument('file', nargs='?', type=Path)
+    parser.add_argument('--device', choices=['keypad', 'module'], default='keypad')
     parser.add_argument('--timeout', type=float, default=30, help='scan time in seconds')
     args = parser.parse_args()
+    module = args.device == 'module'
     try:
         if args.action == 'info':
-            print(asyncio.run(info(args.timeout)))
+            print(asyncio.run(info(args.timeout, module)))
             return
         started, last = time.monotonic(), -1
         def show(done, total):
@@ -131,8 +144,9 @@ def main():
             if percent//10 != last:
                 last = percent//10
                 print(f'{percent}%', flush=True)
-        asyncio.run(send(args.file.read_bytes(), args.timeout, show))
-        print(f'Gotowe w {time.monotonic()-started:.0f} s. Keypad uruchamia nową wersję i potwierdzi ją po 10 s działania.')
+        blob = args.file.read_bytes() if args.file else None if module else PACKAGE.read_bytes()
+        asyncio.run(send(blob, args.timeout, show, module))
+        print(f'Gotowe w {time.monotonic()-started:.0f} s. Urządzenie uruchamia nową wersję i potwierdzi ją po 10 s działania.')
     except (UpdateError, OSError) as exc:
         parser.exit(1, f'Błąd: {exc}\n')
     except Exception as exc:

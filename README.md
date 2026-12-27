@@ -6,18 +6,22 @@
 
 Tylko do użycia z Claude Code: poproś „otwórz emulator”. Claude uruchamia go z `.claude/launch.json` w swoim panelu przeglądarki.
 
-Pokazuje podłączony przez USB keypad na żywo: przyciski, gałkę, jasność lampek oraz utwór i głośność z iPhone'a. Działa tylko na tym komputerze (127.0.0.1). Zamknij kartę emulatora przed wgrywaniem firmware przez USB albo użyciem `remote.py`, bo port USB jest wtedy zajęty.
+Pokazuje na żywo keypad i moduł radia podłączone przez USB: przyciski, gałkę, jasność lampek oraz utwór i głośność z iPhone'a. Działa tylko na tym komputerze (127.0.0.1). Zamknij kartę emulatora przed wgrywaniem firmware przez USB, parowaniem modułu albo użyciem `remote.py`, bo porty USB są wtedy zajęte. Aktualizacji przez Bluetooth to nie dotyczy.
 
 - **Okablowanie**: schemat keypada. Przewody na żywo to układ wzorcowy, bo keypad nie potrafi ich zbadać.
-- **Okablowanie modułu**: projekt modułu radia przy założeniu, że KEY1 ma 3,3 V (niezmierzone). Opis: `docs/radio-module.md`.
-- **Urządzenia**: relacje komputer, keypad, iPhone i przesyłane dane. Moduł radia i radio (przerywana ramka) to atrapy o zmyślonym stanie. Zasada głośności: gdy keypad wykryje moduł radia, gałka steruje radiem, a gdy go nie ma, iPhone'em. Przyciski 1, 2, 3 zawsze sterują iPhone'em. Pełną zasadę pokazuje symulacja; prawdziwy keypad nie wykrywa modułu, bo ten jeszcze nie istnieje. CarPlay między iPhone'em a radiem to koncepcja: istnieje tylko w emulatorze.
+- **Moduł radia** (XIAO nRF52840, program 1.1.0): działa i łączy się z keypadem, bez elektroniki przy KEY2. Budowanie, parowanie i aktualizacje: `docs/radio-module.md`.
+- **Okablowanie modułu**: projekt modułu radia dla KEY2, na którym zmierzono 3,2 V. Na liście „Podłączone” albo dwoma kliknięciami przewodu zaznaczasz ręcznie, które ścieżki są już zrobione; zaznaczenia zapisują się w przeglądarce emulatora. Opis: `docs/radio-module.md`.
+- **Lutowanie**: płytka uniwersalna 24 × 10 otworów z częściami ułożonymi jak na zdjęciu, spód (odbicie lustrzane) i góra. Prowadzi krok po kroku: trasa, rodzaj i długość drutu, pomiar kontrolny. Lista zlutowanych kroków jest osobna. Plan sprawdza `tests/test_solder_plan.py`.
+- **Urządzenia**: relacje komputer, keypad, iPhone i przesyłane dane. Na żywo moduł radia jest prawdziwy: przez USB podaje stan, wersję i każde wciśnięcie KEY2, a bez kabla emulator wie o nim tyle, ile powie keypad. Radio (przerywana ramka) to nadal atrapa ze zmyśloną głośnością. Zasada głośności: gdy keypad wykryje moduł radia, gałka steruje radiem, a gdy go nie ma, iPhone'em. Kliknięcia przycisków 1, 2, 3 zawsze sterują iPhone'em. CarPlay między iPhone'em a radiem to koncepcja: istnieje tylko w emulatorze.
 - **Prawdziwy keypad** wyłączony: symulacja z edycją połączeń. To uproszczony model, a nie uruchomiony firmware.
 
 Nowe części dodaje się w `TYPES`, urządzenia w `DEVS`, a ich połączenia w `LANES` w `emulator/index.html`.
 
-## Aktualny firmware 1.13.0
+## Aktualny firmware 1.18.0
 
-Nowość: połączenie, które dzwoni na iPhonie 5 s, keypad odrzuca. Dotyczy każdego dzwoniącego, zawsze gdy keypad jest połączony. Odebranego wcześniej połączenia nie rusza. Keypad nie odczytuje numeru ani nazwy. iPhone musi zezwolić keypadowi na powiadomienia systemowe (Ustawienia > Bluetooth > (i) przy keypadzie). Stan: polecenie `calls`. Dostęp do połączeń na iPhonie działa (`ready`); samego odrzucenia nie sprawdzono jeszcze prawdziwym telefonem.
+Nowości (z modułem radia, szczegóły w `docs/radio-module.md`): gdy ktoś dzwoni na iPhone'a, KEY2 dostaje osobny opór 33 kΩ. Przytrzymanie klawisza 1, 2 lub 3 (0,6 s) wysyła do radia osobny opór dla każdego z nich, a kliknięcie nadal steruje iPhone'em i działa po puszczeniu klawisza. Po połączeniu z modułem keypad ustawia głośność radia na poziom gałki.
+
+Połączenie, które dzwoni na iPhonie 5 s, keypad odrzuca. Dotyczy każdego dzwoniącego, zawsze gdy keypad jest połączony. Odebranego wcześniej połączenia nie rusza. Keypad nie odczytuje numeru ani nazwy. iPhone musi zezwolić keypadowi na powiadomienia systemowe (Ustawienia > Bluetooth > (i) przy keypadzie). Stan: polecenie `calls`. Dostęp do połączeń na iPhonie działa (`ready`); samego odrzucenia nie sprawdzono jeszcze prawdziwym telefonem.
 
 Aktualizacje po BLE z komputera, animacja lampek bez połączenia i reset telefonów przyciskiem: `docs/ble-update.md`. Pinout i zachowanie panelu: `docs/xiao-pinout.md`. Budowanie: `.venv/bin/python build.py`. Poniższe sekcje opisują starsze wersje; ich polecenia budowania i wgrywania są nieaktualne.
 

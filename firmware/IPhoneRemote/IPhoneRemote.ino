@@ -11,12 +11,14 @@
 #include "PhoneReset.h"
 #include "AppleMedia.h"
 #include "AppleCalls.h"
+#include "ModuleLink.h"
+#include "VolumeRoute.h"
 
 UsbConsole console;
 PanelController panel;
 Preferences preferences;
 static const char *kName = "C6-iPhone-Pilot";
-static const char *kVersion = "1.13.0";
+static const char *kVersion = "1.18.0";
 static const size_t kMaxPeers = 2;
 static const uint8_t kReportMap[] = {
   0x05,0x0C,0x09,0x01,0xA1,0x01,0x85,0x01,
@@ -31,12 +33,14 @@ String radioIdentity;
 uint32_t sentCount = 0;
 extern bool knobSyncRequested;
 uint32_t lastSentMs = 0;
-char lineBuffer[64];
+char lineBuffer[96];
 size_t lineLength = 0;
 bool discardLine = false;
 UpdateMode updateMode(console,kVersion);
 AppleMedia media;
 AppleCalls calls;
+ModuleLink moduleLink;
+VolumeRoute volumeRoute;
 
 // A new image is confirmed in loop() only after BLE has run for 10 s.
 // Until then a crash or reset returns to the previous firmware.
@@ -119,11 +123,11 @@ void adoptPresentPhone() {
 // otherwise the redundant request times out after 30 s. A link that stays
 // unusable is dropped: that makes the phone reconnect and frees the slot.
 static const size_t kLinkSlots = 4;
-struct LinkState { std::atomic<uint32_t> since{0};std::atomic<bool> asked{false}; };
-LinkState links[kLinkSlots];
+struct PhoneLinkState { std::atomic<uint32_t> since{0};std::atomic<bool> asked{false}; };
+PhoneLinkState links[kLinkSlots];
 void superviseLinks() {
   for (const auto &peer : server.getConnections()) {
-    LinkState &link = links[peer.getHandle()%kLinkSlots];
+    PhoneLinkState &link = links[peer.getHandle()%kLinkSlots];
     const uint32_t age = millis()-link.since;
     if (!peer.isEncrypted()) {
       if (age>=2000 && !link.asked.exchange(true)) BLE.getSecurity().startSecurity(peer);
@@ -174,6 +178,7 @@ void maintainAdvertising() {
 
 void command(const char *name) {
   if (panel.handle(name,console)) return;
+  if (moduleLink.handle(name,preferences,console)) return;
   if (strcmp(name,"live") == 0) { panel.askLive(console);return; }
   if (strcmp(name,"status") == 0) { status();return; }
   if (strcmp(name,"peers") == 0) { printPeers();return; }
@@ -188,7 +193,7 @@ void command(const char *name) {
   if (strcmp(name,"bindphone") == 0) { bindRole(Target::Phone);return; }
   if (strcmp(name,"bindradio") == 0) { bindRole(Target::Radio);return; }
   if (strcmp(name,"help") == 0) {
-    console.println("{\"type\":\"help\",\"commands\":[\"status\",\"peers\",\"bindphone\",\"bindradio\",\"panel\",\"panel_sim\",\"panel_sim_off\",\"panel_led\",\"panel_call\",\"panel_knob\",\"knobsync\",\"update_mode\",\"media\",\"calls\",\"live\",\"like\",\"toggle\",\"play\",\"pause\",\"stop\",\"next\",\"prev\",\"volup\",\"voldown\",\"mute\"],\"routing\":\"media=phone;volume=phone;mute=phone;no_fallback\"}");return;
+    console.println("{\"type\":\"help\",\"commands\":[\"status\",\"peers\",\"bindphone\",\"bindradio\",\"panel\",\"panel_sim\",\"panel_sim_off\",\"panel_led\",\"panel_call\",\"panel_knob\",\"knobsync\",\"update_mode\",\"media\",\"calls\",\"module\",\"module_pair\",\"module_forget\",\"module_steps\",\"module_hold\",\"module_ohms\",\"module_times\",\"module_call\",\"module_keys\",\"module_wait\",\"module_sync\",\"module_test\",\"module_defaults\",\"module_stop\",\"live\",\"like\",\"toggle\",\"play\",\"pause\",\"stop\",\"next\",\"prev\",\"volup\",\"voldown\",\"mute\"],\"routing\":\"media=phone;volume=radio_module_or_phone;mute=phone\"}");return;
   }
   const uint16_t usage = consumerUsage(name);
   const Target target = targetForCommand(name);
@@ -227,33 +232,45 @@ int readyPhoneHandle() {
     if (roleOf(peer)==Target::Phone && peer.isEncrypted() && inputReport.isSubscribed(peer.getHandle())) return peer.getHandle();
   return -1;
 }
-// B100K -> iPhone volume.
-// Rule: the knob position is the truth. Whenever the phone becomes ready
-// (connected, encrypted, subscribed) or "knobsync" is requested, the iPhone
-// volume is driven to the knob position: 16 steps down to 0, then up to the
-// knob level (read live, so turning during sync is followed). After sync,
+// B100K -> radio volume while the radio module answers, otherwise iPhone volume.
+// iPhone rule: the knob position is the truth. When the phone becomes ready
+// without a module, the module is lost (VolumeRoute), or "knobsync" is
+// requested, the iPhone volume is driven to the knob level (read live, so
+// turning during sync is followed; see PhoneVolumeSync). After sync,
 // normal relative steps continue. Steps are never queued while disconnected.
 bool knobSyncRequested=false;
 void serviceVolumeKnob() {
   static uint32_t lastStep=0;
-  static bool phoneWasReady=false,syncing=false;
-  static int syncDownLeft=0,syncUpDone=0;
+  static bool phoneWasReady=false;
+  static PhoneVolumeSync sync;
   if (!panel.knobEnabled()) return;
-  const bool ready=readyPhoneHandle()>=0;
-  if (ready && (!phoneWasReady || knobSyncRequested) && panel.knobReady()) {
-    syncing=true;syncDownLeft=VolumeKnob::levels;syncUpDone=0;knobSyncRequested=false;lastStep=millis();
+  const bool ready=readyPhoneHandle()>=0,wasModule=volumeRoute.toModule();
+  volumeRoute.update(moduleLink.ready());
+  moduleLink.follow(panel.knobReady()?panel.knobLevel():-1);
+  panel.setKnobToRadio(volumeRoute.toModule());
+  if (wasModule!=volumeRoute.toModule()) {
+    panel.dropVolumeSteps();
+    console.printf("{\"type\":\"knob_target\",\"target\":\"%s\"}\n",volumeRoute.toModule()?"radio":"phone");
+  }
+  const bool syncNow=volumeRoute.phoneSync(ready,ready && !phoneWasReady,moduleLink.paired(),millis());
+  if (ready && (syncNow || knobSyncRequested) && panel.knobReady()) {
+    sync.start(media.volumeLevel());knobSyncRequested=false;lastStep=millis();
     console.printf("{\"type\":\"knob_sync\",\"state\":\"start\",\"target_level\":%d}\n",panel.knobLevel());
   }
   phoneWasReady=ready;
-  if (!ready) { syncing=false;panel.dropVolumeSteps();return; }
+  if (!ready) { sync.cancel();panel.dropVolumeSteps();return; }
+  if (!sync.active() && volumeRoute.toModule()) { panel.dropVolumeSteps();return; }  // a started sync still ends at the knob level
   if (uint32_t(millis()-lastStep)<150 || uint32_t(millis()-lastSentMs)<150) return;
-  if (syncing) {
+  if (sync.active()) {
     panel.dropVolumeSteps();
-    const uint32_t before=sentCount;
-    if (syncDownLeft>0) { lastStep=millis();command("voldown");if (sentCount!=before) --syncDownLeft;return; }
-    if (syncUpDone<panel.knobLevel()) { lastStep=millis();command("volup");if (sentCount!=before) ++syncUpDone;return; }
-    syncing=false;
-    console.printf("{\"type\":\"knob_sync\",\"state\":\"done\",\"level\":%d}\n",syncUpDone);
+    if (const int step=sync.step(panel.knobLevel())) {
+      const uint32_t before=sentCount;
+      lastStep=millis();command(step>0?"volup":"voldown");
+      if (sentCount!=before) sync.sent(step);
+      return;
+    }
+    if (uint32_t(millis()-lastStep)<1000) return;  // the iPhone reports its volume a moment later
+    if (sync.finish(media.volumeLevel(),panel.knobLevel())) console.printf("{\"type\":\"knob_sync\",\"state\":\"done\",\"level\":%d}\n",sync.level());
     return;
   }
   if (uint32_t(millis()-lastStep)<250) return;
@@ -264,11 +281,17 @@ void serviceVolumeKnob() {
 }
 
 // Physical keys left to right: 1=previous (SW3/D3, LED1), 2=pause (SW2/D2, LED2), 3=next (SW1/D1, LED3).
+PhoneReset phoneReset;
 void servicePanelSwitches() {
   static const char *kSwitchCommands[3]={"next","toggle","prev"};
-  const int sw=panel.takePressedSwitch();
+  panel.confirmSwitch(panel.takePressedSwitch());  // every press while connected
+  // Keys 1, 2, 3 are SW3, SW2, SW1. A long press goes to the module (KeyHold.h),
+  // except key 1 while it can still reset the phones (PhoneReset.h).
+  uint8_t toModule=0;
+  for (int sw=1;sw<=3;++sw) if (moduleLink.takesKey(4-sw) && (sw!=3 || phoneReset.done())) toModule|=uint8_t(1u<<(sw-1));
+  panel.setHoldToModule(toModule);
+  const int sw=panel.takeClick();
   if (!sw) return;
-  panel.confirmSwitch(sw);  // every press while connected
   if (uint32_t(millis()-lastSentMs)<220) panel.wait(220-uint32_t(millis()-lastSentMs));
   console.printf("{\"type\":\"panel_action\",\"switch\":%d,\"command\":\"%s\"}\n",sw,kSwitchCommands[sw-1]);
   command(kSwitchCommands[sw-1]);
@@ -304,6 +327,7 @@ void setup() {
   });
   if (!media.begin()) console.println("{\"type\":\"error\",\"error\":\"media_init_failed\"}");
   if (!calls.begin()) console.println("{\"type\":\"error\",\"error\":\"calls_init_failed\"}");
+  if (!moduleLink.begin(preferences)) console.println("{\"type\":\"error\",\"error\":\"module_init_failed\"}");
   server = BLE.createServer();
   server.onConnect([](BLEServer &host,const BLEConnInfo &peer) {
     if (host.getConnectedCount()>kMaxPeers) { host.disconnect(peer.getHandle());return; }
@@ -366,10 +390,10 @@ void loop() {
   panel.setPhoneReady(phone>=0);
   panel.tick(millis(),console);
   confirmHealthyImage();
-  static PhoneReset phoneReset;
   if (phoneReset.update(panel.firstKeyDown(),millis())) forgetPhones();
   if (panel.takePauseHold()) enterUpdateMode();
   servicePanelSwitches();
+  moduleLink.tick(millis(),calls.ringing(),panel.heldSwitch()?4-panel.heldSwitch():0,console);
   serviceVolumeKnob();
   media.tick(readyPhoneHandle(),millis(),console);
   calls.tick(readyPhoneHandle(),media.settled(),millis(),console);

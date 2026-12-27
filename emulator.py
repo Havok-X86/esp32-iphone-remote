@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Show the real keypad live in the emulator. Local only: USB -> 127.0.0.1 -> browser pane.
+"""Show the real keypad and radio module live in the emulator. Local only: USB -> 127.0.0.1 -> browser pane.
 
 For use inside Claude Code only: it starts this through .claude/launch.json.
 
-The USB port is held only while the emulator page is open in live mode.
+The USB ports are held only while the emulator page is open in live mode.
 """
 import argparse
 import json
@@ -13,31 +13,39 @@ import queue
 import threading
 import time
 import serial
+from serial.tools import list_ports
 import remote
 
 PAGE = Path(__file__).resolve().parent/'emulator'/'index.html'
 # Only what the page shows. Bluetooth identities never leave this program.
 FIELDS = {
-    'live': ['keys','lamps','pot','level','lamp_mode','linked','phone','uptime_ms'],
+    'live': ['keys','lamps','pot','level','lamp_mode','linked','phone','module','uptime_ms'],
     'status': ['firmware'], 'boot': ['firmware'],
     'media': ['state','player','volume','playing','artist','title'],
     'update_mode': ['state','ready','firmware'],
     'sent': ['command','usage'], 'error': ['error'],
     'knob_sync': ['state','level','target_level'], 'phones_reset': ['ok'],
+    'module': ['state','queued','updating','syncing','call_ohms','key_ohms'], 'knob_target': ['target'],
     'call': ['state'], 'calls_setup': ['state'],
     'connected': [], 'disconnected': [], 'auth': ['success'],
 }
 
-def public(line):
+# The radio module. Its messages reach the page with the prefix "mod_".
+MODULE_FIELDS = {
+    'status': ['firmware','slot','pending','ble','key','keypad','presses','ohms','uptime_ms'],
+    'key2': ['key','ohms'], 'keypad': ['linked'], 'update': ['code'], 'update_confirmed': [],
+}
+
+def public(line, fields=FIELDS, prefix=''):
     """Parse one USB line and keep only the fields meant for the page."""
     try:
         message = json.loads(line)
     except ValueError:
         return None
-    if not isinstance(message,dict) or message.get('type') not in FIELDS:
+    if not isinstance(message,dict) or message.get('type') not in fields:
         return None
-    kept = {'type':message['type']}
-    for name in FIELDS[message['type']]:
+    kept = {'type':prefix+message['type']}
+    for name in fields[message['type']]:
         if name in message:
             value = message[name]
             # A long title may be cut inside a character.
@@ -45,6 +53,12 @@ def public(line):
     return kept
 
 class Keypad(threading.Thread):
+    prefix, fields = '', FIELDS
+    hello, poll = b'\nstatus\nmedia\n', b'live\n'
+
+    def find_port(self):
+        return remote.find_port()
+
     def __init__(self, port=None, opener=None):
         super().__init__(daemon=True)
         self.port = port
@@ -53,11 +67,14 @@ class Keypad(threading.Thread):
         self.lock = threading.Lock()
         self.wanted = threading.Event()
         self.refresh = threading.Event()
-        self.usb = {'type':'usb','state':'missing'}
+        self.usb = self.usb_state('missing')
+
+    def usb_state(self, state):
+        return {'type':self.prefix+'usb','state':state}
 
     def open_usb(self):
         connection = serial.Serial()
-        connection.port = self.port or remote.find_port()
+        connection.port = self.port or self.find_port()
         connection.baudrate = 115200
         connection.timeout = 0.2
         connection.write_timeout = 1
@@ -66,15 +83,13 @@ class Keypad(threading.Thread):
         connection.open()
         return connection
 
-    def subscribe(self):
-        client = queue.Queue(200)
+    def subscribe(self, client):
         with self.lock:
             if self.usb['state'] == 'connected':
-                client.put(self.usb)
+                client.put_nowait(self.usb)
             self.clients.append(client)
             self.refresh.set()
             self.wanted.set()
-        return client
 
     def unsubscribe(self, client):
         with self.lock:
@@ -84,7 +99,7 @@ class Keypad(threading.Thread):
 
     def publish(self, message):
         with self.lock:
-            if message['type'] == 'usb':
+            if message['type'] == self.prefix+'usb':
                 self.usb = message
             for client in self.clients:
                 try:
@@ -98,7 +113,7 @@ class Keypad(threading.Thread):
             try:
                 connection = self.opener()
             except (RuntimeError,OSError):
-                self.publish({'type':'usb','state':'missing'})
+                self.publish(self.usb_state('missing'))
                 time.sleep(1)
                 continue
             try:
@@ -110,26 +125,37 @@ class Keypad(threading.Thread):
                     connection.close()
                 except OSError:
                     pass
-            self.publish({'type':'usb','state':'missing'})
+            self.publish(self.usb_state('missing'))
 
     def stream(self, connection):
         connection.reset_input_buffer()
-        self.publish({'type':'usb','state':'connected'})
+        self.publish(self.usb_state('connected'))
         self.refresh.set()
         asked, pending = 0, b''
         while self.wanted.is_set():
             if self.refresh.is_set():
                 self.refresh.clear()
-                connection.write(b'\nstatus\nmedia\n')
+                connection.write(self.hello)
             if time.monotonic()-asked >= 1:
                 asked = time.monotonic()
-                connection.write(b'live\n')
+                connection.write(self.poll)
             pending += connection.read(max(1,connection.in_waiting))
             *lines, pending = pending.split(b'\n')
             for line in lines:
-                message = public(line.decode('utf-8',errors='replace'))
+                message = public(line.decode('utf-8',errors='replace'),self.fields,self.prefix)
                 if message:
                     self.publish(message)
+
+class Module(Keypad):
+    prefix, fields = 'mod_', MODULE_FIELDS
+    hello, poll = b'\n', b'status\n'
+
+    def find_port(self):
+        # The bootloader has a lower product number and does not answer.
+        ports = [p.device for p in list_ports.comports() if p.vid == 0x2886 and p.pid >= 0x8000]
+        if len(ports) != 1:
+            raise RuntimeError(f'Expected one radio module, found {ports}')
+        return ports[0]
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -157,7 +183,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type','text/event-stream')
         self.send_header('Cache-Control','no-store')
         self.end_headers()
-        client = self.server.keypad.subscribe()
+        client = queue.Queue(200)
+        for source in self.server.sources:
+            source.subscribe(client)
         try:
             while True:
                 try:
@@ -168,12 +196,13 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
         finally:
-            self.server.keypad.unsubscribe(client)
+            for source in self.server.sources:
+                source.unsubscribe(client)
 
-def make_server(keypad, port):
+def make_server(sources, port):
     server = ThreadingHTTPServer(('127.0.0.1',port),Handler)
     server.daemon_threads = True
-    server.keypad = keypad
+    server.sources = sources
     server.hosts = {f'{name}:{server.server_port}' for name in ('127.0.0.1','localhost')}
     return server
 
@@ -185,12 +214,13 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if not args.claude_code:
         parser.exit(2,'Emulator działa tylko w Claude Code. Poproś tam: „otwórz emulator”.\n')
-    keypad = Keypad(args.port)
+    sources = [Keypad(args.port),Module()]
     try:
-        server = make_server(keypad,args.http_port)
+        server = make_server(sources,args.http_port)
     except OSError as exc:
         parser.exit(1,f'Nie można uruchomić emulatora na porcie {args.http_port}: {exc}\n')
-    keypad.start()
+    for source in sources:
+        source.start()
     address = f'http://127.0.0.1:{args.http_port}/'
     print(f'Emulator: {address}',flush=True)
     try:

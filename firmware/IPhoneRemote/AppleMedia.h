@@ -102,6 +102,8 @@ private:
   }
   void reset() { connection_=-1;state_=State::Off;first_=last_=remoteHandle_=updateHandle_=remoteCccd_=updateCccd_=previous_=0;supported_=0;playing_=-1;player_[0]=volume_[0]=artist_[0]=title_[0]='\0'; }
 public:
+  // 0..16, or -1 while the iPhone has not reported it.
+  int volumeLevel() const { return state_==State::Ready && volume_[0]?constrain(int(lroundf(strtof(volume_,nullptr)*16)),0,16):-1; }
   bool begin() {
     self_=this;
     queue_=xQueueCreate(12,sizeof(Event));

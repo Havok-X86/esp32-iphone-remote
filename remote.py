@@ -6,13 +6,15 @@ import time
 import serial
 from serial.tools import list_ports
 
-COMMANDS = ['status','help','peers','bindphone','bindradio','toggle','play','pause','stop','next','prev','volup','voldown','mute','panel','panel_sim','panel_sim_off','panel_led','panel_call','panel_knob','knobsync','update_mode','media','like']
+COMMANDS = ['status','help','peers','bindphone','bindradio','toggle','play','pause','stop','next','prev','volup','voldown','mute','panel','panel_sim','panel_sim_off','panel_led','panel_call','panel_knob','knobsync','update_mode','media','like','calls','module','module_steps','module_hold','module_ohms','module_times','module_call','module_keys','module_wait','module_sync','module_test','module_defaults','module_stop','module_forget']
 
 def expected_response(command):
     command = command.split(' ',1)[0]
     if command == 'panel' or command.startswith('panel_'):
         return 'panel'
-    return {'knobsync':'knob_sync','update_mode':'update_mode','media':'media','like':'like','status':'status','help':'help','peers':'peers','bindphone':'bound','bindradio':'bound'}.get(command,'sent')
+    if command.startswith('module'):
+        return 'module'
+    return {'calls':'calls','knobsync':'knob_sync','update_mode':'update_mode','media':'media','like':'like','status':'status','help':'help','peers':'peers','bindphone':'bound','bindradio':'bound'}.get(command,'sent')
 
 def find_port():
     ports = [p.device for p in list_ports.comports()
@@ -63,9 +65,15 @@ if __name__ == '__main__':
     parser.add_argument('params',nargs='*')
     parser.add_argument('--port')
     args = parser.parse_args()
-    expected_params = 2 if args.command in ['panel_sim','panel_led'] else 1 if args.command in ['panel_call','panel_knob'] else 0
-    if len(args.params) != expected_params or any(not p.isascii() or not p.isdigit() for p in args.params):
-        parser.error('panel_sim requires MASK ADC; panel_led requires LED STATE; other commands take no parameters')
+    if args.command == 'module_hold':
+        if args.params not in (['volup'],['voldown'],['call'],['key1'],['key2'],['key3']):
+            parser.error('module_hold requires volup, voldown, call, key1, key2 or key3')
+        params_ok = True
+    else:
+        params_ok = False
+    expected_params = {'module_steps':1,'module_test':1,'module_ohms':2,'module_times':3,'module_call':1,'module_keys':3,'module_wait':1}[args.command] if args.command in ['module_steps','module_test','module_ohms','module_times','module_call','module_keys','module_wait'] else 2 if args.command in ['panel_sim','panel_led'] else 1 if args.command in ['panel_call','panel_knob'] else 0
+    if not params_ok and (len(args.params) != expected_params or any(not p.isascii() or not p.isdigit() for p in args.params)):
+        parser.error('panel_sim requires MASK ADC; panel_led requires LED STATE; module_ohms requires UP DOWN; module_times requires STEP REST GAP; module_test and module_call require OHMS; module_keys requires K1 K2 K3; module_wait requires MS; other commands take no parameters')
     try:
         response = exchange(' '.join([args.command]+args.params),args.port)
         raise SystemExit(2 if response.get('type') in ['error','fatal'] else 0)

@@ -17,6 +17,7 @@ private:
   Call calls_[3]={};
 public:
   void reset() { memset(calls_,0,sizeof(calls_)); }
+  bool ringing() const { return calls_[0].active || calls_[1].active || calls_[2].active; }
   Change event(const uint8_t *data,size_t length,uint32_t now) {
     if (length<8) return Change::None;
     Call *known=nullptr,*empty=nullptr;

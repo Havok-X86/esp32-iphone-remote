@@ -13,7 +13,7 @@ sketch = root/'firmware/IPhoneRemote'
 out = root/'build/keypad'
 
 if __name__ == '__main__':
-    update_ble.ensure_key(sketch/'UpdateKey.h')
+    update_ble.ensure_key(root/'libraries/PanelLink/src/UpdateKey.h')
     local = root/'toolchain/cli/arduino-cli'
     cli = str(local) if local.exists() else shutil.which('arduino-cli') or '/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli'
     env = dict(os.environ, ARDUINO_DIRECTORIES_USER=str(root),

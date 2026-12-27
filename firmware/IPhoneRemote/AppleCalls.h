@@ -87,6 +87,7 @@ public:
     queue_=xQueueCreate(24,sizeof(Event));
     return queue_ && ble_gap_event_listener_register(&listener_,onGap,nullptr)==0;
   }
+  bool ringing() const { return guard_.ringing(); }
   void print(UsbConsole &out) const { out.printf("{\"type\":\"calls\",\"state\":\"%s\",\"decline_after_ms\":%lu}\n",stateName(),(unsigned long)CallGuard::kRingMs); }
   // phone: handle of the ready phone, or -1. free: no other GATT setup is running.
   void tick(int phone,bool free,uint32_t now,UsbConsole &out) {

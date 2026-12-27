@@ -25,6 +25,11 @@ class FakeUsb:
         data, self.out = self.out[:size], self.out[size:]
         return data
 
+class FakeModule(FakeUsb):
+    def write(self, data):
+        self.written += data
+        if b'status' in data: self.out += b'{"type":"status","device":"radio_module","firmware":"1.0","address":"C9:5F","keypad":true,"presses":4}\n{"type":"key2","key":"volup"}\n'
+
 class Bridge(unittest.TestCase):
     def setUp(self):
         self.opened = []
@@ -32,8 +37,10 @@ class Bridge(unittest.TestCase):
             self.opened.append(FakeUsb())
             return self.opened[-1]
         self.keypad = emulator.Keypad(opener=opener)
-        self.keypad.start()
-        self.server = emulator.make_server(self.keypad,0)
+        self.module = FakeModule()
+        self.sources = [self.keypad,emulator.Module(opener=lambda: self.module)]
+        for source in self.sources: source.start()
+        self.server = emulator.make_server(self.sources,0)
         threading.Thread(target=self.server.serve_forever,daemon=True).start()
     def tearDown(self):
         self.server.shutdown()
@@ -54,6 +61,18 @@ class Bridge(unittest.TestCase):
         self.assertIsNone(emulator.public('{"type":"li'))
         self.assertIsNone(emulator.public('[1]'))
         self.assertEqual(emulator.public('{"type":"media","title":"Za\u017c\ufffd"}')['title'],'Za\u017c')
+
+    def test_module_is_shown_without_its_address(self):
+        c, r = self.get('/events')
+        self.assertEqual(self.until(r,'mod_usb')['state'],'connected')
+        self.assertEqual(self.until(r,'mod_status'),{'type':'mod_status','firmware':'1.0','keypad':True,'presses':4})
+        self.assertEqual(self.until(r,'mod_key2'),{'type':'mod_key2','key':'volup'})
+        self.assertEqual(set(self.module.written.split()),{b'status'})  # read only: never presses KEY2
+        r.close();c.close()
+        for _ in range(100):
+            if self.module.closed: break
+            time.sleep(.1)
+        self.assertTrue(self.module.closed)
 
     def test_page_and_host_check(self):
         c, r = self.get('/')

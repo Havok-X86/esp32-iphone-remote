@@ -1,8 +1,8 @@
-# Keypad 1.13.0: aktualizacje po BLE, lampki i reset telefonów
+# Keypad 1.18.0: aktualizacje po BLE, lampki i reset telefonów
 
 ## Aktualizacja z komputera
 
-1. Przytrzymaj pauzę (SW2) przez 5 s. Lampki 1 i 3 migają na przemian z 2. Pierwsze wciśnięcie działa też jak zwykła pauza.
+1. Przytrzymaj pauzę (SW2) przez 5 s. Lampki 1 i 3 migają na przemian z 2. Bez modułu radia przytrzymanie działa też jak zwykła pauza; z modułem do czasu wejścia w ten tryb wysyła opór klawisza 2.
 2. Zbuduj i wyślij:
 
 ```sh
@@ -32,7 +32,7 @@ Pełna kopia płytki sprzed zmiany: `backups/keypad-1.7.0-full/flash-full.bin` (
 - Kręcenie gałką przy połączonym telefonie: lampki 1-2-3 są paskiem głośności, każda to 1/3 ze 100% (2/3 = dwie pełne, pomiędzy ostatnia świeci częściowo, 0% = wszystkie zgaszone). Pokazują poziom gałki. 1,5 s po ostatnim ruchu wraca zwykłe światło, a wciśnięcie klawisza przywraca je od razu.
 - Wciśnięcie przy połączonym telefonie: lampka klawisza łagodnie przygasa i rozjaśnia się (0,7 s). Bez połączenia działa tylko animacja. Nie jest to potwierdzenie, że telefon wykonał polecenie.
 
-Klawisze od lewej: 1 cofanie (SW3), 2 pauza (SW2), 3 następny (SW1). Gałka: głośność iPhone'a; po połączeniu telefon jest ustawiany na poziom gałki.
+Klawisze od lewej: 1 cofanie (SW3), 2 pauza (SW2), 3 następny (SW1). Gałka: głośność radia, gdy moduł radia odpowiada, inaczej głośność iPhone'a. Bez modułu telefon jest ustawiany na poziom gałki po połączeniu i po utracie modułu. Moduł: `docs/radio-module.md`.
 
 ## Reset telefonów
 
